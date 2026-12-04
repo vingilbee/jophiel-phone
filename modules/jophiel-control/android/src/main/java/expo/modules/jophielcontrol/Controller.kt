@@ -87,7 +87,9 @@ internal object Controller {
       // Nothing was done: only wait if the screen is still changing.
       actionAt = SystemClock.uptimeMillis() - ControlLogic.QUIET_MS
     } else {
-      Actor.run(service, request, current)?.let { return failed(it) }
+      Actor.run(service, request, current) { over(request.turn) }?.let { return failed(it) }
+      // A run of taps can take seconds: the screen settles from its last tap.
+      if (request.action == "tap_points") actionAt = SystemClock.uptimeMillis()
     }
     settle(service, actionAt)
     // Your touch came while she acted: what she did did happen (`taken_over_after`), but she stops here.
@@ -119,7 +121,7 @@ internal object Controller {
     val height = if (shot.jpegBase64 != null) shot.height else (size.y * scale).toInt()
     val id = synchronized(lock) { "s${++counter}" }
     screen = Screen(id, built, reading.nodes, reading.handles, scale, width, height)
-    return ControlLogic.screenJson(id, reading.app, reading.packageName, reading.keyboard, shot.jpegBase64, width, height, shot.missing, built, scale)
+    return ControlLogic.screenJson(id, reading.app, reading.packageName, reading.keyboard, shot.jpegBase64, width, height, shot.missing, built, scale, shot.grid)
   }
 
   @Suppress("DEPRECATION")
