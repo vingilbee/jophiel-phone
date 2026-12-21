@@ -301,4 +301,13 @@ class ControlLogicTest {
     assertFalse(json.contains("truncated"))
     assertEquals("\"a\\\"b\\\\c\\nd\\u0001\"", ControlLogic.quote("a\"b\\c\nd\u0001"))
   }
+
+  @Test
+  fun aTouchOnStopDuringHerOwnGestureIsHers() {
+    // Her tap runs until 1360 with its grace: a click on Stop in that time isn't you taking over.
+    assertTrue(ControlLogic.ownTouch(now = 1_000, ownUntil = 1_360))
+    assertFalse(ControlLogic.ownTouch(now = 1_360, ownUntil = 1_360))
+    // No gesture of hers yet: Stop works.
+    assertFalse(ControlLogic.ownTouch(now = 1_000, ownUntil = 0))
+  }
 }

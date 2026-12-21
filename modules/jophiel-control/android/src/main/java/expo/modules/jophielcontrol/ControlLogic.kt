@@ -122,6 +122,8 @@ internal object ControlLogic {
   const val NO_TURN_BLOCK_MS = 30_000L
   /** Touches during her own gesture and this long after aren't yours. */
   const val OWN_TOUCH_GRACE_MS = 300L
+  /** Time for the banner to start letting touches through before her gesture goes out. */
+  const val BANNER_PASS_MS = 80L
   /** Fingers in one `gesture` (Android allows at least 10 strokes; she gets 5). */
   const val MAX_FINGERS = 5
 
@@ -130,6 +132,9 @@ internal object ControlLogic {
   val KEYS = setOf("back", "home", "recents", "notifications", "quick_settings")
   /** The actions that act on a given screen (its numbers or its pixels). */
   private val ON_SCREEN = setOf("tap", "long_press", "type_text", "scroll", "tap_point", "tap_points", "swipe", "gesture")
+
+  /** A touch on Stop now is her own gesture's (it runs, or ended just before): never a takeover. */
+  fun ownTouch(now: Long, ownUntil: Long): Boolean = now < ownUntil
 
   fun needsScreen(action: String): Boolean = action in ON_SCREEN
 
