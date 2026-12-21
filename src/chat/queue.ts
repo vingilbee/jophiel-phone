@@ -1,5 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage'
-import type { QueuedMessage } from './model'
+import type { QueuedMessage, QueuedPhoto } from './model'
 
 /**
  * The waiting queue: every message you write lands here first and stays until the backend's `ack`.
@@ -37,8 +37,15 @@ function isQueuedMessage(value: unknown): value is QueuedMessage {
     typeof v.turnId === 'string' &&
     typeof v.content === 'string' &&
     typeof v.writtenAt === 'string' &&
-    (v.failed === undefined || typeof v.failed === 'boolean')
+    (v.failed === undefined || typeof v.failed === 'boolean') &&
+    (v.photos === undefined || (Array.isArray(v.photos) && v.photos.every(isQueuedPhoto)))
   )
+}
+
+function isQueuedPhoto(value: unknown): value is QueuedPhoto {
+  if (!value || typeof value !== 'object') return false
+  const v = value as Record<string, unknown>
+  return typeof v.key === 'string' && typeof v.uri === 'string' && (v.imageId === undefined || typeof v.imageId === 'string')
 }
 
 export interface InFlight {

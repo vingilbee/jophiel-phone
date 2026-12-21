@@ -7,12 +7,14 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { getToken } from '@/auth/token'
 import { useChat } from '@/chat/ChatProvider'
 import { toRows, type ChatRow } from '@/chat/format'
+import type { QueuedPhoto } from '@/chat/model'
 import { AppText } from '@/components/AppText'
 import { Bubble } from '@/components/Bubble'
 import { ActivityLine, Composer, ConnectionBanner, DateDivider, ThinkingRow } from '@/components/ChatParts'
 import { IconButton } from '@/components/Controls'
 import { JophielMark } from '@/components/Marks'
 import { Snackbar } from '@/components/Snackbar'
+import { PhotoViewer } from '@/components/PhotoViewer'
 import { VoicePanel, voiceLabel } from '@/components/VoicePanel'
 import { openAppSettings } from '@/setup/permissions'
 import { space, useColors } from '@/theme'
@@ -40,7 +42,9 @@ export default function ChatScreen() {
   const list = useRef<FlatList<ListEntry>>(null)
   const [highlight, setHighlight] = useState<string | null>(null)
   const [snack, setSnack] = useState<string | null>(null)
+  /** Something is off in the app's settings (microphone, camera). */
   const [micSnack, setMicSnack] = useState<string | null>(null)
+  const [photo, setPhoto] = useState<string | null>(null)
 
   // Newest first, for the inverted list (it keeps the conversation anchored to the composer).
   const entries = useMemo<ListEntry[]>(() => {
@@ -90,10 +94,10 @@ export default function ChatScreen() {
   const voiceError = session.error && session.error !== chat.state.error ? session.error : null
 
   const onSend = useCallback(
-    (text: string) => {
+    (text: string, photos: QueuedPhoto[]) => {
       // Typing while a call is on: the mic mutes and her spoken reply is dropped (as on the web).
       if (voice.live) session.pauseForText()
-      chat.send(text)
+      chat.send(text, photos)
     },
     [voice.live, session, chat],
   )
@@ -102,6 +106,8 @@ export default function ChatScreen() {
     else chat.stop()
   }, [voice.live, voice.busy, session, chat])
 
+  const onNotice = useCallback((text: string, settings?: boolean) => (settings ? setMicSnack : setSnack)(text), [])
+  const closePhoto = useCallback(() => setPhoto(null), [])
   const onCopied = useCallback(() => setSnack('Copied'), [])
   const dismissSnack = useCallback(() => setSnack(null), [])
   const { retryMessage, deleteMessage } = chat
@@ -126,7 +132,7 @@ export default function ChatScreen() {
           {row.item.activity ? (
             <ActivityLine text={row.item.text} at={row.item.at} />
           ) : (
-            <Bubble row={row} token={token} highlighted={highlight === row.item.id} onCopied={onCopied} onFailedPress={onFailedPress} />
+            <Bubble row={row} token={token} highlighted={highlight === row.item.id} onCopied={onCopied} onFailedPress={onFailedPress} onPhotoPress={setPhoto} />
           )}
         </View>
       )
@@ -220,8 +226,10 @@ export default function ChatScreen() {
         replying={chat.replying || chat.thinking || voice.busy}
         onSend={onSend}
         onStop={onStop}
+        onNotice={onNotice}
         onTyping={(typing) => chat.setActivity(typing ? 'typing' : 'reading')}
       />
+      <PhotoViewer uri={photo} token={token} onClose={closePhoto} />
     </Animated.View>
   )
 }
