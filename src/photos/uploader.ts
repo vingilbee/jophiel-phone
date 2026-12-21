@@ -5,6 +5,10 @@ export class PhotoRejected extends Error {}
 /** Too many uploads just now: wait, it isn't a failed try. */
 export class PhotoLater extends Error {}
 
+function describe(error: unknown): string {
+  return error instanceof Error ? error.message || error.name : String(error)
+}
+
 export const MAX_TRIES = 5
 const FIRST_DELAY_MS = 3_000
 const LATER_MS = 20_000
@@ -12,7 +16,7 @@ const LATER_MS = 20_000
 interface UploaderEvents {
   onUploaded: (turnId: string, photoKey: string, imageId: string) => void
   /** Out of tries, or rejected: the message is marked failed and waits for you. */
-  onFailed: (turnId: string) => void
+  onFailed: (turnId: string, reason: string) => void
 }
 
 /** The photos of a waiting message that the backend doesn't have yet. */
@@ -68,12 +72,12 @@ export class PhotoUploader {
       this.events.onUploaded(turnId, photo.key, imageId)
     } catch (error) {
       if (error instanceof PhotoLater) wait = LATER_MS
-      else if (error instanceof PhotoRejected) this.events.onFailed(turnId)
+      else if (error instanceof PhotoRejected) this.events.onFailed(turnId, `Photo: ${describe(error)}`)
       else if (this.turnId === turnId) {
         this.tries++
         if (this.tries >= MAX_TRIES) {
           this.tries = 0
-          this.events.onFailed(turnId)
+          this.events.onFailed(turnId, `Photo upload: ${describe(error)}`)
         } else wait = FIRST_DELAY_MS * 2 ** (this.tries - 1)
       }
     } finally {

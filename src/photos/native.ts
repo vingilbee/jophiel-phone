@@ -1,4 +1,4 @@
-import { Directory, File, Paths, UploadType } from 'expo-file-system'
+import { Directory, File, Paths, UploadType, type UploadTask } from 'expo-file-system'
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator'
 import * as ImagePicker from 'expo-image-picker'
 import { baseUrl, notifyUnauthorized } from '@/api/client'
@@ -74,6 +74,8 @@ async function copy(asset: ImagePicker.ImagePickerAsset): Promise<QueuedPhoto> {
 }
 
 /** Send one photo to the backend; its id there. */
+const running = new Set<UploadTask>()
+
 export async function uploadPhoto(photo: QueuedPhoto): Promise<string> {
   const file = new File(photo.uri)
   if (!file.exists) throw new PhotoRejected('The photo is gone from the phone.')
@@ -81,13 +83,16 @@ export async function uploadPhoto(photo: QueuedPhoto): Promise<string> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), UPLOAD_TIMEOUT_MS)
   try {
-    const { status, body } = await file.upload(`${baseUrl()}/api/images?kind=upload`, {
+    // Held until it ends: the native task cancels itself once its JS object is collected (sharedObjectDidRelease).
+    const task = file.createUploadTask(`${baseUrl()}/api/images?kind=upload`, {
       uploadType: UploadType.MULTIPART,
       fieldName: 'file',
       mimeType: 'image/jpeg',
       headers: { Accept: 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
       signal: controller.signal,
     })
+    running.add(task)
+    const { status, body } = await task.uploadAsync().finally(() => running.delete(task))
     if (status === 401) notifyUnauthorized()
     if (status === 429) throw new PhotoLater('Too many uploads.')
     if (status === 400 || status === 413 || status === 415 || status === 422) throw new PhotoRejected(`Rejected (${status}).`)

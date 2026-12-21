@@ -19,7 +19,7 @@ export interface ConnectionEvents {
   onFrame: (frame: ServerFrame) => void
   onOpenChange: (open: boolean) => void
   /** A message ran out of tries (rejected, or never confirmed on a live connection). */
-  onSendFailed: (turnId: string) => void
+  onSendFailed: (turnId: string, reason: string) => void
   /** A waiting message's photo is on the backend. */
   onPhotoUploaded: (turnId: string, photoKey: string, imageId: string) => void
   /** Open and this socket's history is in: voice can start (it needs the conversation id). */
@@ -169,17 +169,17 @@ export class ChatConnection {
     this.clearAck()
     // No ack in time on a live socket → a strike, then resend the same id (the backend dedupes).
     this.ackTimer = setTimeout(() => {
-      if (this.open && this.inFlight?.turnId === next.turnId) this.strike(next.turnId)
+      if (this.open && this.inFlight?.turnId === next.turnId) this.strike(next.turnId, 'No answer from the server.')
       this.pump()
     }, ACK_TIMEOUT_MS + 50)
   }
 
   /** One failed try. After the last, the message is marked failed and the queue moves past it. */
-  private strike(turnId: string) {
+  private strike(turnId: string, reason: string) {
     if (!addStrike(this.strikes, turnId)) return
     if (this.inFlight?.turnId === turnId) this.inFlight = null
     this.clearAck()
-    this.events.onSendFailed(turnId)
+    this.events.onSendFailed(turnId, reason)
   }
 
   private async connect() {
@@ -256,7 +256,7 @@ export class ChatConnection {
         const rejected = this.inFlight.turnId
         this.inFlight = null
         this.clearAck()
-        this.strike(rejected)
+        this.strike(rejected, frame.detail)
         queueMicrotask(() => this.pump())
         return
       }

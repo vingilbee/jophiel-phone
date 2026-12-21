@@ -51,6 +51,8 @@ export interface QueuedMessage {
   photos?: QueuedPhoto[]
   /** The backend rejected it, or never confirmed it after several tries. Not resent by itself. */
   failed?: boolean
+  /** Why it failed, in the server's or the phone's words. */
+  error?: string
 }
 
 export interface ChatState {
@@ -81,7 +83,7 @@ export type ChatAction =
   | { type: 'enqueue'; message: QueuedMessage }
   | { type: 'restoreQueue'; queue: QueuedMessage[] }
   | { type: 'expireUnconfirmedTurns' }
-  | { type: 'sendFailed'; turnId: string }
+  | { type: 'sendFailed'; turnId: string; reason?: string }
   | { type: 'photoUploaded'; turnId: string; photoKey: string; imageId: string }
   | { type: 'retryQueued'; turnId: string }
   | { type: 'deleteQueued'; turnId: string }
@@ -424,7 +426,12 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       return { ...state, queue: [...restored, ...state.queue] }
     }
     case 'sendFailed':
-      return { ...state, queue: state.queue.map((q) => (q.turnId === action.turnId ? { ...q, failed: true } : q)) }
+      return {
+        ...state,
+        queue: state.queue.map((q) =>
+          q.turnId === action.turnId ? { ...q, failed: true, ...(action.reason ? { error: action.reason } : {}) } : q,
+        ),
+      }
     case 'photoUploaded':
       return {
         ...state,

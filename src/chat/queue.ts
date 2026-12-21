@@ -38,6 +38,7 @@ function isQueuedMessage(value: unknown): value is QueuedMessage {
     typeof v.content === 'string' &&
     typeof v.writtenAt === 'string' &&
     (v.failed === undefined || typeof v.failed === 'boolean') &&
+    (v.error === undefined || typeof v.error === 'string') &&
     (v.photos === undefined || (Array.isArray(v.photos) && v.photos.every(isQueuedPhoto)))
   )
 }

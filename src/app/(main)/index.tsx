@@ -112,15 +112,17 @@ export default function ChatScreen() {
   const onCopied = useCallback(() => setSnack('Copied'), [])
   const dismissSnack = useCallback(() => setSnack(null), [])
   const { retryMessage, deleteMessage } = chat
+  const queue = chat.state.queue
   const onFailedPress = useCallback(
     (turnId: string) => {
-      Alert.alert('Not sent', "The server didn't accept this message.", [
+      const reason = queue.find((q) => q.turnId === turnId)?.error
+      Alert.alert('Not sent', reason ?? "The server didn't accept this message.", [
         { text: 'Delete', style: 'destructive', onPress: () => deleteMessage(turnId) },
         { text: 'Cancel', style: 'cancel' },
         { text: 'Try again', onPress: () => retryMessage(turnId) },
       ])
     },
-    [retryMessage, deleteMessage],
+    [retryMessage, deleteMessage, queue],
   )
 
   const renderItem = useCallback(

@@ -95,7 +95,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       new ChatConnection(
         {
           onFrame: (frame) => dispatch({ type: 'frame', frame, now: new Date().toISOString() }),
-          onSendFailed: (turnId) => dispatch({ type: 'sendFailed', turnId }),
+          onSendFailed: (turnId, reason) => dispatch({ type: 'sendFailed', turnId, reason }),
           onPhotoUploaded: (turnId, photoKey, imageId) => dispatch({ type: 'photoUploaded', turnId, photoKey, imageId }),
           onSettleTurn: (turnId) => dispatch({ type: 'settleTurn', turnId }),
           onPhoneAction: (frame) => {
