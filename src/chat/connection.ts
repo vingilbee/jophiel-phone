@@ -5,7 +5,8 @@ import { reconnectDelay } from '@/connection/state'
 // Phase 5: ack and reconnect timers run on the native clock, so a call's socket recovers in the background.
 import { clearTimeout, setTimeout } from '@/voice/timers'
 import { parseFrame, type ClientFrame, type PhoneStateReport, type SenseFrame, type ServerFrame } from './frames'
-import type { QueuedMessage } from './model'
+import { PhotoUploader } from '@/photos/uploader'
+import { photoIds, type QueuedMessage, type QueuedPhoto } from './model'
 import { ACK_TIMEOUT_MS, addStrike, pickNextSend, type InFlight } from './queue'
 import { VoiceChannel } from './voice'
 
@@ -19,6 +20,8 @@ export interface ConnectionEvents {
   onOpenChange: (open: boolean) => void
   /** A message ran out of tries (rejected, or never confirmed on a live connection). */
   onSendFailed: (turnId: string) => void
+  /** A waiting message's photo is on the backend. */
+  onPhotoUploaded: (turnId: string, photoKey: string, imageId: string) => void
   /** Open and this socket's history is in: voice can start (it needs the conversation id). */
   onReadyChange: (ready: boolean) => void
   /** A voice reply was cut off: settle its bubble now. */
@@ -39,6 +42,8 @@ export interface ConnectionSource {
   phoneSent: (report: PhoneStateReport, full: boolean) => void
   /** The chat already has this saved message. */
   knowsMessage: (messageId: string) => boolean
+  /** Send one photo to the backend; its id there. */
+  uploadPhoto: (photo: QueuedPhoto) => Promise<string>
 }
 
 /**
@@ -66,11 +71,21 @@ export class ChatConnection {
   ready = false
   /** Voice turns, audio and barge-in on the same socket (see voice.ts). */
   readonly voice: VoiceChannel
+  private readonly photos: PhotoUploader
 
   constructor(
     private readonly events: ConnectionEvents,
     private readonly source: ConnectionSource,
   ) {
+    this.photos = new PhotoUploader(
+      source.uploadPhoto,
+      { onUploaded: events.onPhotoUploaded, onFailed: events.onSendFailed },
+      () => this.pump(),
+      (run, ms) => {
+        const timer = setTimeout(run, ms)
+        return () => clearTimeout(timer)
+      },
+    )
     this.voice = new VoiceChannel({
       send: (frame) => this.send(frame),
       sendBinary: (bytes) => {
@@ -139,13 +154,15 @@ export class ChatConnection {
     if (!this.open || !this.historyReceived) return
     const next = pickNextSend(this.source.queue(), this.inFlight, Date.now())
     if (!next) return
+    // Its photos first. Messages written after it wait too, so they arrive in the order you wrote them.
+    if (!this.photos.ensure(next)) return
     const sent = this.send({
       type: 'run',
       conversation_id: this.source.conversationId(),
       content: next.content,
       turn_id: next.turnId,
       written_at: next.writtenAt,
-      image_ids: [],
+      image_ids: photoIds(next),
     })
     if (!sent) return
     this.inFlight = { turnId: next.turnId, sentAt: Date.now() }
@@ -196,6 +213,7 @@ export class ChatConnection {
       this.inFlight = null
       this.historyReceived = false
       this.phoneSynced = false
+      this.photos.reset()
       this.setOpen(true)
       this.sendSense()
       this.pump()
