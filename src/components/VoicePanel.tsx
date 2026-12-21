@@ -4,7 +4,7 @@ import type { VoiceSession } from '@/voice/useVoiceSession'
 import { radius, space, useColors } from '@/theme'
 import { AppText } from './AppText'
 import { Icon, type IconName } from './Controls'
-import { VoiceOrb } from './VoiceOrb'
+import { PhoneChibi } from './PhoneChibi'
 
 /** The state in words, as on the web (plus the phone's "Reconnecting…" and "Paused for a call"). */
 export function voiceLabel(session: VoiceSession): string {
@@ -82,7 +82,7 @@ export function VoicePanel({ session, busy }: Props) {
       style={[styles.panel, { backgroundColor: colors.surface, borderBottomColor: colors.outlineVariant }]}
     >
       <View style={styles.row}>
-        <VoiceOrb state={session.muted && !busy ? 'off' : session.state} getLevel={session.getLevel} size={120} />
+        <PhoneChibi state={(session.pausedForCall || session.reconnecting || (session.muted && !busy)) ? 'off' : session.state} getLevel={session.getLevel} size={120} />
         <View style={styles.side}>
           <AppText role="titleMedium" accessibilityRole="text" accessibilityLiveRegion="polite">
             {label}

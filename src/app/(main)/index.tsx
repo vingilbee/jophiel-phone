@@ -9,6 +9,7 @@ import { useChat } from '@/chat/ChatProvider'
 import { toRows, type ChatRow } from '@/chat/format'
 import { AppText } from '@/components/AppText'
 import { Bubble } from '@/components/Bubble'
+import { ChatChibi } from '@/components/PhoneChibi'
 import { ActivityLine, Composer, ConnectionBanner, DateDivider, ThinkingRow } from '@/components/ChatParts'
 import { IconButton } from '@/components/Controls'
 import { JophielMark } from '@/components/Marks'
@@ -163,7 +164,7 @@ export default function ChatScreen() {
 
       <ConnectionBanner phase={chat.phase} onRetry={chat.retryNow} />
 
-      {voice.live ? <VoicePanel session={session} busy={voice.busy} /> : null}
+      {voice.live ? <VoicePanel session={session} busy={voice.busy} /> : <ChatChibi thinking={chat.thinking} />}
 
       <View style={styles.thread}>
         {empty ? (
