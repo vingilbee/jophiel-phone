@@ -363,6 +363,7 @@ function LineTest({ onResult }: { onResult: (text: string) => void }) {
       const clip = replyClip()
       if (!clip) return
       const text = 'a stand-in line for the test'
+      console.debug(`[line] ${when} due`)
       const given = sayRef.current({
         id: `test-${Date.now()}`,
         text,
@@ -371,6 +372,7 @@ function LineTest({ onResult }: { onResult: (text: string) => void }) {
         when,
         onOutcome: (outcome) => {
           const result = `${when === 'now' ? 'Turn' : 'Heads-up'}: ${lineResult(outcome, text.length)}`
+          console.debug(`[line] ${result}`)
           setPending(false)
           setLast(result)
           onResult(result)
