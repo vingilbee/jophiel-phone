@@ -31,6 +31,10 @@ export interface PositionData {
   lng: number
   accuracy_m: number
   fix_at: string
+  /** Which way the phone points, true north (PLAN_HEADING.md); never stored or logged on the phone. */
+  heading_deg?: number
+  heading_source?: 'course' | 'compass'
+  heading_accuracy?: 'ok' | 'unreliable'
 }
 
 /** `resolve_saved_place` only: the saved place's stored centre (no live fix). */

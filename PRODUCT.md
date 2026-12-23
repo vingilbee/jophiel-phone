@@ -44,7 +44,7 @@ follows the owner across every surface.
 - Milestone (phases 0–3): login, chat (text, streaming replies, her unprompted
   messages), WhatsApp-style ticks (🕓 waiting / ✓ saved / ✓✓ she picked it up), push
   notifications, settings, first-run setup.
-- Not yet: voice, location, chibi avatar, phone control, photo upload, several
+- Not yet: voice, location, chibi avatar, phone control, several
   conversations. No setting is shown before the feature behind it works.
 - Login only, no signup.
 

@@ -30,6 +30,25 @@ class ActionsLogicTest {
   }
 
   @Test
+  fun aLabelInsideTheNameWithTheRestInItsPackage() {
+    // Some phones label Google Maps just "Maps"; "Google" alone must not win.
+    val phone = listOf(
+      App("Maps", "com.google.android.apps.maps"),
+      App("Google", "com.google.android.googlequicksearchbox"),
+      App("Gmail", "com.google.android.gm"),
+    )
+    assertEquals(AppMatch.Found(phone[0]), AppMatcher.match("Google Maps", phone))
+    assertEquals(AppMatch.Found(phone[0]), AppMatcher.match("google-maps", phone))
+    // Words that are neither in the label nor the package: no guess.
+    assertEquals(AppMatch.NotFound, AppMatcher.match("Apple Maps", phone))
+    // Two labels that both fit stay ambiguous.
+    val two = phone + App("Maps", "com.google.android.apps.maps.go")
+    assertEquals(AppMatch.Found(phone[0]), AppMatcher.match("Google Maps", two)) // same label: one app
+    val other = phone + App("Google Maps Go", "com.google.android.apps.mapslite")
+    assertEquals(AppMatch.Found(other[3]), AppMatcher.match("Google Maps", other)) // prefix level first
+  }
+
+  @Test
   fun severalOrNone() {
     assertEquals(AppMatch.Ambiguous, AppMatcher.match("go", apps))
     assertEquals(AppMatch.NotFound, AppMatcher.match("Discord", apps))

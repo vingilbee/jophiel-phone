@@ -10,7 +10,8 @@ import { attachNotificationsSocket, detachNotificationsSocket, setNotificationsL
 import { phoneSenses } from '@/senses/native'
 import { ChatConnection } from './connection'
 import type { VoiceState } from './frames'
-import { chatReducer, initialChatState, isReplying, isThinking, visibleItems, type ChatAction, type ChatItem, type ChatState } from './model'
+import { chatReducer, initialChatState, isReplying, isThinking, visibleItems, type ChatAction, type ChatItem, type ChatState, type QueuedPhoto } from './model'
+import { sweepPhotos, uploadPhoto } from '@/photos/native'
 import { clearQueue, loadQueue, newTurnId, saveQueue } from './queue'
 import { clearTimeout as clearNativeTimeout, setTimeout as setNativeTimeout, type TimerHandle } from '@/voice/timers'
 import type { VoiceChannel } from './voice'
@@ -30,7 +31,7 @@ interface Chat {
   replying: boolean
   thinking: boolean
   phase: ConnectionPhase
-  send: (text: string) => void
+  send: (text: string, photos?: QueuedPhoto[]) => void
   stop: () => void
   retryNow: () => void
   /** A failed message: put it back in line, or drop it. */
@@ -54,10 +55,12 @@ export interface VoiceSense {
   speaking: boolean
   /** A call is on and the mic isn't muted. */
   hearingEnabled: boolean
+  /** A call is on, muted or not, and not paused for a phone call: her voice plays here. */
+  callLive: boolean
   voiceState: VoiceState
 }
 
-const VOICE_OFF: VoiceSense = { speaking: false, hearingEnabled: false, voiceState: 'off' }
+const VOICE_OFF: VoiceSense = { speaking: false, hearingEnabled: false, callLive: false, voiceState: 'off' }
 
 const ChatContext = createContext<Chat | null>(null)
 
@@ -94,7 +97,8 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       new ChatConnection(
         {
           onFrame: (frame) => dispatch({ type: 'frame', frame, now: new Date().toISOString() }),
-          onSendFailed: (turnId) => dispatch({ type: 'sendFailed', turnId }),
+          onSendFailed: (turnId, reason) => dispatch({ type: 'sendFailed', turnId, reason }),
+          onPhotoUploaded: (turnId, photoKey, imageId) => dispatch({ type: 'photoUploaded', turnId, photoKey, imageId }),
           onSettleTurn: (turnId) => dispatch({ type: 'settleTurn', turnId }),
           onPhoneAction: (frame) => {
             const action = parseAction(frame, Date.now())
@@ -124,12 +128,14 @@ export function ChatProvider({ children }: { children: ReactNode }) {
             visible: appState.current === 'active',
             last_active_at: new Date().toISOString(),
             hearing_enabled: voiceSense.current.hearingEnabled,
+            call_live: voiceSense.current.callLive,
             wake_armed: false,
             voice_state: voiceSense.current.voiceState,
           }),
           phone: (full) => phoneSenses.report(full),
           phoneSent: (report, full) => phoneSenses.markSent(report, full),
           knowsMessage: (messageId) => stateRef.current.messages.some((m) => m.id === messageId),
+          uploadPhoto,
         },
       ),
     [dispatch],
@@ -175,6 +181,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       if (cancelled) return
       dispatch({ type: 'restoreQueue', queue })
       queueLoaded.current = true
+      sweepPhotos(queue)
       if (AppState.currentState === 'active') {
         connection.start()
         // Launched fresh (not back from the background): her notifications are seen now too.
@@ -246,6 +253,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
         connection.stop()
         dispatch({ type: 'reset' })
         await clearQueue()
+        sweepPhotos([])
       }),
     [connection, dispatch],
   )
@@ -257,10 +265,13 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     return () => clearInterval(timer)
   }, [open])
 
-  const send = useCallback((text: string) => {
+  const send = useCallback((text: string, photos: QueuedPhoto[] = []) => {
     const content = text.trim()
-    if (!content) return
-    dispatch({ type: 'enqueue', message: { turnId: newTurnId(), content, writtenAt: new Date().toISOString() } })
+    if (!content && photos.length === 0) return
+    dispatch({
+      type: 'enqueue',
+      message: { turnId: newTurnId(), content, writtenAt: new Date().toISOString(), ...(photos.length ? { photos } : {}) },
+    })
   }, [dispatch])
 
   const stop = useCallback(() => connection.stopReply(), [connection])

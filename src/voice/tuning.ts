@@ -1,6 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage'
 import { useSyncExternalStore } from 'react'
-import { DEFAULT_VAD } from './vad'
+import { DEFAULT_VAD, type VadConfig } from './vad'
 
 /**
  * Voice tuning, set on the Developer screen and saved on the phone. The defaults are the web app's
@@ -16,6 +16,17 @@ export interface VoiceTuning {
   hangoverMs: number
   /** Speech needed to count as an onset, ms (web 150). */
   minSpeechMs: number
+  /**
+   * The speech model (Silero VAD, native) decides what's speech instead of loudness, when it loaded.
+   * Off: loudness only, as on the web, to compare.
+   */
+  speechModel: boolean
+  /** Speech model: probability that starts speech (0.5). */
+  speechProb: number
+  /** Speech model: while speaking, frames at least this likely still count (0.35). */
+  keepProb: number
+  /** One utterance ends after this long even with no pause, ms (15 s); 0 = no cap. */
+  maxUtteranceMs: number
   /** While she talks: speech needed to hold her, ms (web BARGE_IN_MIN_SPEECH_MS 250). */
   bargeInMinSpeechMs: number
   /** While she talks: noise-floor multiple that counts as speech (web BARGE_IN_SPEECH_RATIO 2.0). */
@@ -42,6 +53,10 @@ export const DEFAULT_TUNING: VoiceTuning = {
   minThreshold: DEFAULT_VAD.minThreshold,
   hangoverMs: DEFAULT_VAD.hangoverMs,
   minSpeechMs: DEFAULT_VAD.minSpeechMs,
+  speechModel: true,
+  speechProb: DEFAULT_VAD.speechProb,
+  keepProb: DEFAULT_VAD.keepProb,
+  maxUtteranceMs: DEFAULT_VAD.maxUtteranceMs,
   bargeInMinSpeechMs: 250,
   bargeInSpeechRatio: 2.0,
   outputGating: false,
@@ -52,6 +67,25 @@ export const DEFAULT_TUNING: VoiceTuning = {
 }
 
 const KEY = 'jophiel.voice-tuning'
+
+/** The VAD's settings from the tuning (the call and the Developer screen's bench alike). */
+export function vadConfigFrom(tuning: VoiceTuning): VadConfig {
+  return {
+    speechRatio: tuning.speechRatio,
+    minThreshold: tuning.minThreshold,
+    hangoverMs: tuning.hangoverMs,
+    minSpeechMs: tuning.minSpeechMs,
+    onsetGapMs: DEFAULT_VAD.onsetGapMs,
+    speechProb: Math.min(tuning.speechProb, 1),
+    keepProb: Math.min(tuning.keepProb, 1),
+    maxUtteranceMs: tuning.maxUtteranceMs,
+  }
+}
+
+/** A frame's speech probability for the VAD: none when the model is off in the tuning or didn't load. */
+export function frameSpeech(speech: number | undefined, tuning: VoiceTuning): number | undefined {
+  return tuning.speechModel ? speech : undefined
+}
 
 /** Keeps known fields of the right type; anything else falls back to the default. */
 export function sanitizeTuning(raw: unknown): VoiceTuning {

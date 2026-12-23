@@ -15,8 +15,10 @@ const native: SensesNative | null = JophielSenses
       snapshot: () => JophielSenses!.snapshot(),
       startLive: () => JophielSenses!.startLive(),
       stopLive: () => JophielSenses!.stopLive(),
-      noteSent: (fields, at) => JophielSenses!.noteSent(fields, at),
-      sendInBackground: (fields, at) => JophielSenses!.sendInBackground(fields, at),
+      // As JSON text: Expo can't pass a null nested in an object to Kotlin (it crashed on a
+      // Maps trip's missing distance).
+      noteSent: (fields, at) => JophielSenses!.noteSent(JSON.stringify(fields), at),
+      sendInBackground: (fields, at) => JophielSenses!.sendInBackground(JSON.stringify(fields), at),
       onChange: (listener) =>
         JophielSenses!.addListener('onChange', (event) => listener(event.fields, event.at, event.force === true)),
     }

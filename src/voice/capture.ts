@@ -14,6 +14,8 @@ export const CAPTURE_SAMPLE_RATE = 16000
 export interface CaptureFrame {
   pcm: Int16Array
   rms: number
+  /** The speech model's probability (0–1) for the newest 32 ms; absent while it isn't loaded. */
+  speech?: number
 }
 
 export interface MicCapture {
@@ -30,7 +32,7 @@ export interface CaptureNative {
   stopCapture: () => void
   setMuted: (muted: boolean) => void
   isCapturing: () => boolean
-  onFrame: (listener: (event: { pcm: string; rms: number }) => void) => { remove: () => void }
+  onFrame: (listener: (event: { pcm: string; rms: number; speech?: number }) => void) => { remove: () => void }
 }
 
 export async function startNativeCapture(
@@ -41,7 +43,7 @@ export async function startNativeCapture(
   // Subscribed before the mic opens, so the first frames aren't lost.
   const subscription = native.onFrame((event) => {
     if (stopped) return
-    onFrame({ pcm: decodePcm16(event.pcm), rms: event.rms })
+    onFrame({ pcm: decodePcm16(event.pcm), rms: event.rms, speech: event.speech })
   })
   let sampleRate: number
   try {

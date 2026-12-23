@@ -37,7 +37,7 @@ import { CAPTURE_SAMPLE_RATE, type MicCapture } from './capture'
 import { createPcmRingBuffer, type PcmRingBuffer } from './pcmRingBuffer'
 import type { PcmPlayer } from './player'
 import { clearTimeout, setTimeout, type TimerHandle } from './timers'
-import { getTuning, subscribeTuning, type VoiceTuning } from './tuning'
+import { frameSpeech, getTuning, subscribeTuning, vadConfigFrom } from './tuning'
 import { createVad, speechOnsetPosition, type VadConfig } from './vad'
 
 export type { VoiceState }
@@ -183,16 +183,6 @@ const NOT_CONNECTED = 'Not connected.'
 
 /** Wall-clock ms, comparable with the server's marks. */
 const wallNow = () => Date.now()
-
-function vadConfigFrom(tuning: VoiceTuning): VadConfig {
-  return {
-    speechRatio: tuning.speechRatio,
-    minThreshold: tuning.minThreshold,
-    hangoverMs: tuning.hangoverMs,
-    minSpeechMs: tuning.minSpeechMs,
-    onsetGapMs: 120,
-  }
-}
 
 function errorCode(e: unknown): string | null {
   return e && typeof e === 'object' && 'code' in e && typeof e.code === 'string' ? e.code : null
@@ -400,9 +390,17 @@ export function useVoiceSession(opts: Options): VoiceSession {
     // Her hands acting on this phone restart the wait (handleWorking): a turn spent tapping
     // through a game says nothing for minutes and is not stuck.
     const turnEpoch = epochRef.current
+    // Also when she spoke and then the turn never ended (its `done` lost): once her audio has
+    // played out, the call would otherwise sit in 'speaking' for good.
     const giveUp = () => {
-      if (epochRef.current !== turnEpoch || stateRef.current !== 'thinking' || audioArrivedRef.current) return
-      if (holdRef.current) return
+      if (epochRef.current !== turnEpoch || holdRef.current) return
+      const phase = stateRef.current
+      if (phase !== 'thinking' && phase !== 'speaking') return
+      if (replyDoneRef.current) return
+      if (audioArrivedRef.current && !playbackDoneRef.current) {
+        rearm() // still speaking: look again later
+        return
+      }
       epochRef.current += 1
       const { conversationId, socket } = optsRef.current
       if (mutedRef.current) {
@@ -417,7 +415,8 @@ export function useVoiceSession(opts: Options): VoiceSession {
         setPhase('idle')
         return
       }
-      setError('No answer came back. Please try again.')
+      // She spoke: what she said stands, and nothing needs saying about the lost end.
+      if (!audioArrivedRef.current) setError('No answer came back. Please try again.')
       enterListening(false)
     }
     let noAnswer = setTimeout(giveUp, NO_ANSWER_TIMEOUT_MS)
@@ -663,7 +662,7 @@ export function useVoiceSession(opts: Options): VoiceSession {
   }, [commitHold, hardInterrupt])
 
   const handleFrame = useCallback(
-    ({ pcm, rms }: { pcm: Int16Array; rms: number }) => {
+    ({ pcm, rms, speech }: { pcm: Int16Array; rms: number; speech?: number }) => {
       const phase = stateRef.current
       if (phase === 'off' || mutedRef.current) return
 
@@ -676,13 +675,15 @@ export function useVoiceSession(opts: Options): VoiceSession {
       // count as speech (it's fed to the VAD as quiet, just under its threshold).
       let vadRms = rms
       const tuning = getTuning()
+      let vadSpeech = frameSpeech(speech, tuning)
       if (tuning.outputGating && phase === 'speaking' && !holdRef.current && vadRef.current) {
         const output = playerRef.current?.level ?? 0
         if (output > 0 && rms <= output * tuning.echoGateRatio) {
           vadRms = Math.min(rms, vadRef.current.stats.threshold * 0.999)
+          if (vadSpeech !== undefined) vadSpeech = 0
         }
       }
-      vadRef.current?.push(vadRms, pcm.length)
+      vadRef.current?.push(vadRms, pcm.length, vadSpeech)
 
       // `phase` was read before the VAD ran. If this frame triggered a barge-in, the state is now
       // 'listening' but the frame went out as pre-roll — checking the stale phase is what keeps it
@@ -714,6 +715,7 @@ export function useVoiceSession(opts: Options): VoiceSession {
             `[vad] ${phase} peak=${dbg.peak.toFixed(4)} threshold=${s.threshold.toFixed(4)} ` +
               `floor=${s.noiseFloor.toFixed(4)} speaking=${s.speaking} ` +
               `speechMs=${Math.round(s.speechMs)} quietMs=${Math.round(s.quietMs)} ` +
+              `speech=${s.speech === null ? '-' : s.speech.toFixed(2)} ` +
               `heard=${speechDetectedRef.current}`,
           )
           dbg.peak = 0

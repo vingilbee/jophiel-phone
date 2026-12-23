@@ -30,7 +30,18 @@ export interface Fix {
 
 /** Phase 7: her one-off position, or why there is none. */
 export type Position =
-  | { latitude: number; longitude: number; accuracy: number; /** Epoch ms of the fix. */ fixAt: number; error?: undefined }
+  | {
+      latitude: number
+      longitude: number
+      accuracy: number
+      /** Epoch ms of the fix. */
+      fixAt: number
+      /** Which way the phone points, true north (PLAN_HEADING.md): the fix's course while moving, else the compass. */
+      heading?: number
+      headingSource?: 'course' | 'compass'
+      headingReliable?: boolean
+      error?: undefined
+    }
   | { error: 'no_permission' | 'location_off' | 'no_fix' }
 
 export interface ReportedValue {
@@ -59,10 +70,10 @@ declare class JophielSensesModule extends NativeModule<JophielSensesEvents> {
   setReporting(serverUrl: string, token: string): void
   /** Logout: background reports stop, geofences and transitions removed. Places and switches stay. */
   clearReporting(): void
-  /** These went out in a `sense` frame (seen at `at`, epoch ms). */
-  noteSent(fields: RawFields, at: number): void
-  /** No socket: send these with a background PUT. */
-  sendInBackground(fields: RawFields, at: number): void
+  /** These went out in a `sense` frame (seen at `at`, epoch ms). Fields as JSON text. */
+  noteSent(fieldsJson: string, at: number): void
+  /** No socket: send these with a background PUT. Fields as JSON text. */
+  sendInBackground(fieldsJson: string, at: number): void
   /** Per field: the last value sent, when, and since when. */
   lastReported(): Record<string, ReportedValue>
   /** One precise fix, or null (no permission, location off, timed out). */

@@ -34,6 +34,11 @@ function unheardFrom(raw: string, heardChars: number | null): number | null {
   return visibleLength(parseBlocks(stripStickers(raw.slice(0, cut)).trimStart()))
 }
 
+/** Photos on the backend need the bearer token; ones still on the phone are files (and must not carry it). */
+export function photoSource(uri: string, token: string | null) {
+  return uri.startsWith('file:') || !token ? { uri } : { uri, headers: { Authorization: `Bearer ${token}` } }
+}
+
 function TickIcon({ tick, colors }: { tick: Tick; colors: Palette }) {
   if (tick === 'failed') return <Icon name="alert-circle-outline" size={16} color={colors.error} />
   if (tick === 'waiting') return <Icon name="clock-outline" size={14} color={colors.onPrimaryContainerVariant} />
@@ -56,9 +61,11 @@ interface Props {
   onCopied: () => void
   /** Tapped a message that couldn't be sent: offer to try again or delete it. */
   onFailedPress: (turnId: string) => void
+  /** Tapped a photo: show it on the whole screen. */
+  onPhotoPress: (uri: string) => void
 }
 
-export const Bubble = memo(function Bubble({ row, token, highlighted, onCopied, onFailedPress }: Props) {
+export const Bubble = memo(function Bubble({ row, token, highlighted, onCopied, onFailedPress, onPhotoPress }: Props) {
   const colors = useColors()
   const { item, firstOfRun } = row
   const mine = item.role === 'user'
@@ -107,8 +114,9 @@ export const Bubble = memo(function Bubble({ row, token, highlighted, onCopied, 
     .filter(Boolean)
     .join(', ')
 
+  const photos = item.localPhotos ?? item.imageIds.map((id) => `${baseUrl()}/api/images/${id}/raw`)
   const imageSources = [
-    ...item.imageIds.map((id) => `${baseUrl()}/api/images/${id}/raw`),
+    ...photos,
     ...item.assetIds.map((id) => `${baseUrl()}/api/assets/${id}/raw`),
   ]
 
@@ -116,7 +124,8 @@ export const Bubble = memo(function Bubble({ row, token, highlighted, onCopied, 
     <View style={[styles.row, mine ? styles.rowMine : styles.rowHers, { marginTop: firstOfRun ? space.md : 2 }]}>
       {!mine ? <View style={styles.avatarSlot}>{firstOfRun ? <JophielMark size={AVATAR} /> : null}</View> : null}
       <Pressable
-        accessible
+        // With photos in it, each is its own stop for a screen reader; the bubble itself still is when it failed.
+        accessible={imageSources.length === 0 || failed}
         accessibilityLabel={a11y}
         accessibilityHint={failed ? 'Opens Try again and Delete' : text ? 'Long press to copy' : undefined}
         onPress={failed && item.turnId ? () => onFailedPress(item.turnId as string) : undefined}
@@ -134,15 +143,26 @@ export const Bubble = memo(function Bubble({ row, token, highlighted, onCopied, 
           pointerEvents="none"
           style={[StyleSheet.absoluteFill, styles.flash, corners, { backgroundColor: colors.primary }, flashStyle]}
         />
-        {imageSources.map((uri) => (
-          <Image
-            key={uri}
-            accessibilityIgnoresInvertColors
-            source={{ uri, headers: token ? { Authorization: `Bearer ${token}` } : undefined }}
-            style={[styles.image, { backgroundColor: colors.surfaceContainerHigh }]}
-            resizeMode="cover"
-          />
-        ))}
+        {imageSources.length > 0 ? (
+          <View style={styles.images}>
+            {imageSources.map((uri, index) => (
+              <Pressable
+                key={uri}
+                accessibilityRole="imagebutton"
+                accessibilityLabel={`${mine ? 'Your photo' : 'Photo'}${imageSources.length > 1 ? ` ${index + 1} of ${imageSources.length}` : ''}, ${time}`}
+                disabled={failed}
+                onPress={() => onPhotoPress(uri)}
+              >
+                <Image
+                  accessibilityIgnoresInvertColors
+                  source={photoSource(uri, token)}
+                  style={[imageSources.length > 1 ? styles.smallImage : styles.image, { backgroundColor: colors.surfaceContainerHigh }]}
+                  resizeMode="cover"
+                />
+              </Pressable>
+            ))}
+          </View>
+        ) : null}
         {text ? (
           <Markdown
             source={text}
@@ -196,6 +216,8 @@ const styles = StyleSheet.create({
     gap: space.xs,
   },
   flash: { opacity: 0 },
+  images: { flexDirection: 'row', flexWrap: 'wrap', gap: space.xs, maxWidth: 220 },
+  smallImage: { width: 108, height: 108, borderRadius: radius.field, marginTop: 2 },
   image: { width: 220, height: 220, borderRadius: radius.field, marginTop: 2 },
   meta: { flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-end', gap: 4, marginTop: -2 },
 })

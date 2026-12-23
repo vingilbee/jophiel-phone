@@ -14,8 +14,10 @@ const TRAVEL_MODE: Record<TravelMode, string> = {
 
 /**
  * Where Maps starts navigating. Coordinates go straight into turn-by-turn
- * (`google.navigation:q=lat,lng&mode=…`); transit, and a text destination without coordinates, use a
- * Maps URL that opens directions ready to start. Opened with Maps' package, so never in a browser.
+ * (`google.navigation:q=lat,lng&mode=…`); a text destination without coordinates uses a Maps URL that
+ * opens directions ready to start. Transit opens its directions only (no `dir_action=navigate`): its rides
+ * to choose from, the trip starting on Start, so a drive trip under way isn't taken as the answer
+ * (PLAN_VOICE_OUTSIDE.md step 5). Opened with Maps' package, so never in a browser.
  */
 export function mapsUrl(args: NavigateArgs): string {
   const navigation = NAVIGATION_MODE[args.mode]
@@ -28,7 +30,7 @@ export function mapsUrl(args: NavigateArgs): string {
     `destination=${encodeURIComponent(destination)}`,
     ...(args.placeId ? [`destination_place_id=${encodeURIComponent(args.placeId)}`] : []),
     `travelmode=${TRAVEL_MODE[args.mode]}`,
-    'dir_action=navigate',
+    ...(args.mode === 'transit' ? [] : ['dir_action=navigate']),
   ]
   return `https://www.google.com/maps/dir/?${params.join('&')}`
 }

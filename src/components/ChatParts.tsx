@@ -1,11 +1,13 @@
-import { useRef, useState } from 'react'
-import { Pressable, StyleSheet, TextInput, View, type TextInputInstance } from 'react-native'
+import { useEffect, useRef, useState } from 'react'
+import { ActivityIndicator, Image, Pressable, ScrollView, StyleSheet, TextInput, View, type TextInputInstance } from 'react-native'
 import Animated, { FadeIn, FadeOut } from 'react-native-reanimated'
 import { timeLabel } from '@/chat/format'
+import type { QueuedPhoto } from '@/chat/model'
+import { dropPhoto, MAX_PHOTOS, photoFromBefore, pickPhotos, takePhoto, type PickOutcome } from '@/photos/native'
 import { bannerText, type ConnectionPhase } from '@/connection/state'
 import { radius, space, type, useColors } from '@/theme'
 import { AppText } from './AppText'
-import { Icon } from './Controls'
+import { Button, Icon, IconButton } from './Controls'
 import { JophielMark } from './Marks'
 
 export function DateDivider({ label }: { label: string }) {
@@ -93,68 +95,148 @@ export function ConnectionBanner({ phase, onRetry }: { phase: ConnectionPhase; o
 
 interface ComposerProps {
   replying: boolean
-  onSend: (text: string) => void
+  onSend: (text: string, photos: QueuedPhoto[]) => void
+  /** Something about attaching worth saying ("Couldn't open that photo."); `settings`: only fixable there. */
+  onNotice: (text: string, settings?: boolean) => void
   onStop: () => void
   onTyping: (typing: boolean) => void
 }
 
-export function Composer({ replying, onSend, onStop, onTyping }: ComposerProps) {
+export function Composer({ replying, onSend, onStop, onTyping, onNotice }: ComposerProps) {
   const colors = useColors()
   const [text, setText] = useState('')
   const input = useRef<TextInputInstance>(null)
-  const canSend = text.trim().length > 0
+  const [photos, setPhotos] = useState<QueuedPhoto[]>([])
+  const [choosing, setChoosing] = useState(false)
+  /** The picker or camera is open, or what came back is being copied. */
+  const [adding, setAdding] = useState(false)
+  const room = MAX_PHOTOS - photos.length
+  const canSend = (text.trim().length > 0 || photos.length > 0) && !adding
   // While she replies and you haven't typed, the button stops her. Once you type, it sends
   // (sending also interrupts her reply, server-side).
   const mode: 'send' | 'stop' = replying && !canSend ? 'stop' : 'send'
 
   const submit = () => {
     if (!canSend) return
-    onSend(text)
+    onSend(text, photos)
     setText('')
+    setPhotos([])
+    setChoosing(false)
     onTyping(false)
   }
 
+  const attach = async (open: () => Promise<PickOutcome | null>) => {
+    if (adding) return
+    setAdding(true)
+    setChoosing(false)
+    try {
+      const outcome = await open()
+      if (outcome === 'denied') onNotice('Taking a photo needs the camera.')
+      else if (outcome === 'blocked') onNotice('The camera is off for Jophiel. Turn it on in the app settings.', true)
+      else if (outcome) {
+        setPhotos((current) => [...current, ...outcome.photos].slice(0, MAX_PHOTOS))
+        if (outcome.unreadable) onNotice(outcome.unreadable === 1 ? "Couldn't open that photo." : `Couldn't open ${outcome.unreadable} photos.`)
+      }
+    } catch {
+      onNotice("Couldn't open that.")
+    } finally {
+      setAdding(false)
+    }
+  }
+  const attachRef = useRef(attach)
+  useEffect(() => {
+    void attachRef.current(photoFromBefore)
+  }, [])
+
+  const remove = (photo: QueuedPhoto) => {
+    setPhotos((current) => current.filter((p) => p.key !== photo.key))
+    dropPhoto(photo)
+  }
+
   return (
-    <View style={[styles.composer, { backgroundColor: colors.background }]}>
-      <View style={[styles.inputWrap, { backgroundColor: colors.surfaceContainer, borderColor: colors.outlineVariant }]}>
-        <TextInput
-          ref={input}
-          value={text}
-          onChangeText={(value) => {
-            setText(value)
-            onTyping(value.length > 0)
-          }}
-          placeholder="Message"
-          placeholderTextColor={colors.onSurfaceVariant}
-          selectionColor={colors.primary}
-          cursorColor={colors.primary}
-          multiline
-          maxLength={8000}
-          accessibilityLabel="Message to Jophiel"
-          style={[styles.input, type.bodyLarge, { color: colors.onSurface }]}
-        />
+    <View style={{ backgroundColor: colors.background }}>
+      {choosing ? (
+        <Animated.View entering={FadeIn.duration(150)} style={styles.choices}>
+          <Button label="Photos" icon="image-multiple-outline" variant="tonal" onPress={() => void attach(() => pickPhotos(room))} />
+          <Button label="Camera" icon="camera-outline" variant="tonal" onPress={() => void attach(takePhoto)} />
+        </Animated.View>
+      ) : null}
+      {photos.length > 0 ? (
+        <ScrollView horizontal keyboardShouldPersistTaps="handled" showsHorizontalScrollIndicator={false} contentContainerStyle={styles.previews}>
+          {photos.map((photo, index) => (
+            <View key={photo.key}>
+              <Image
+                source={{ uri: photo.uri }}
+                accessibilityLabel={`Photo ${index + 1} of ${photos.length}`}
+                accessibilityIgnoresInvertColors
+                style={[styles.preview, { backgroundColor: colors.surfaceContainerHigh }]}
+              />
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={`Remove photo ${index + 1}`}
+                onPress={() => remove(photo)}
+                hitSlop={10}
+                style={[styles.removePreview, { backgroundColor: colors.surface }]}
+              >
+                <Icon name="close" size={16} color={colors.onSurface} />
+              </Pressable>
+            </View>
+          ))}
+        </ScrollView>
+      ) : null}
+      <View style={styles.composer}>
+        {adding ? (
+          <View style={styles.attachBusy}>
+            <ActivityIndicator color={colors.primary} size="small" />
+          </View>
+        ) : (
+          <IconButton
+            icon={choosing ? 'close' : 'plus'}
+            label={choosing ? 'Close' : room > 0 ? 'Attach a photo' : `${MAX_PHOTOS} photos is the most for one message`}
+            disabled={room <= 0}
+            onPress={() => setChoosing((open) => !open)}
+          />
+        )}
+        <View style={[styles.inputWrap, { backgroundColor: colors.surfaceContainer, borderColor: colors.outlineVariant }]}>
+          <TextInput
+            ref={input}
+            value={text}
+            onChangeText={(value) => {
+              setText(value)
+              onTyping(value.length > 0)
+            }}
+            placeholder="Message"
+            placeholderTextColor={colors.onSurfaceVariant}
+            selectionColor={colors.primary}
+            cursorColor={colors.primary}
+            multiline
+            maxLength={8000}
+            accessibilityLabel="Message to Jophiel"
+            style={[styles.input, type.bodyLarge, { color: colors.onSurface }]}
+          />
+        </View>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={mode === 'stop' ? 'Stop her reply' : 'Send'}
+          accessibilityState={{ disabled: mode === 'send' && !canSend }}
+          onPress={mode === 'stop' ? onStop : submit}
+          disabled={mode === 'send' && !canSend}
+          android_ripple={{ color: colors.ripple, borderless: false }}
+          style={[
+            styles.sendButton,
+            {
+              backgroundColor:
+                mode === 'stop' ? colors.surfaceContainerHigh : canSend ? colors.primary : colors.surfaceContainerHigh,
+            },
+          ]}
+        >
+          <Icon
+            name={mode === 'stop' ? 'stop' : 'send'}
+            size={22}
+            color={mode === 'stop' ? colors.onSurface : canSend ? colors.onPrimary : colors.onSurfaceVariant}
+          />
+        </Pressable>
       </View>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={mode === 'stop' ? 'Stop her reply' : 'Send'}
-        accessibilityState={{ disabled: mode === 'send' && !canSend }}
-        onPress={mode === 'stop' ? onStop : submit}
-        disabled={mode === 'send' && !canSend}
-        android_ripple={{ color: colors.ripple, borderless: false }}
-        style={[
-          styles.sendButton,
-          {
-            backgroundColor:
-              mode === 'stop' ? colors.surfaceContainerHigh : canSend ? colors.primary : colors.surfaceContainerHigh,
-          },
-        ]}
-      >
-        <Icon
-          name={mode === 'stop' ? 'stop' : 'send'}
-          size={22}
-          color={mode === 'stop' ? colors.onSurface : canSend ? colors.onPrimary : colors.onSurfaceVariant}
-        />
-      </Pressable>
     </View>
   )
 }
@@ -190,6 +272,13 @@ const styles = StyleSheet.create({
     paddingTop: space.sm,
     paddingBottom: space.sm,
   },
+  choices: { flexDirection: 'row', gap: space.sm, paddingHorizontal: space.md, paddingTop: space.sm },
+  previews: { gap: space.sm, paddingHorizontal: space.md, paddingTop: space.sm },
+  preview: { width: 72, height: 72, borderRadius: radius.field },
+  removePreview: {
+    position: 'absolute', top: 4, right: 4, width: 24, height: 24, borderRadius: 12, alignItems: 'center', justifyContent: 'center',
+  },
+  attachBusy: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center' },
   inputWrap: {
     flex: 1,
     minHeight: 48,

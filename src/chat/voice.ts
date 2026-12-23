@@ -155,6 +155,19 @@ export class VoiceChannel {
         if (this.held?.turnId === frame.turn_id) this.events.onBargeResolved?.(frame.action)
         return false
       case 'transcript':
+        // The server runs one turn at a time: a transcript of another voice turn means it already
+        // stopped the one this phone still waits on (a hold given up here but decided "turn"
+        // there, a turn stopped behind a busy queue). Settle it, or every next utterance would
+        // be refused while it waits for an end that never comes.
+        if (
+          this.pending &&
+          frame.turn_id &&
+          frame.turn_id !== this.pending.turnId &&
+          frame.turn_id !== this.held?.turnId &&
+          !this.fencedTurns.includes(frame.turn_id)
+        ) {
+          this.fenceInFlightTurn()
+        }
         return true
       default:
         break
@@ -224,10 +237,9 @@ export class VoiceChannel {
         reject(new Error('Not connected. Reconnecting…'))
         return
       }
-      if (this.pending) {
-        reject(new Error('A response is already in progress.'))
-        return
-      }
+      // The server stops whatever turn is running when a new one starts, so a turn still pending
+      // here is over there: settle it rather than refuse the new one.
+      if (this.pending) this.fenceInFlightTurn()
       this.pending = { resolve, reject, buffer: '', conversationId, turnId }
       send()
     })
@@ -236,6 +248,8 @@ export class VoiceChannel {
   /** Open an utterance. Binary frames sent after this are its audio. */
   startVoice(conversationId: string | null, sampleRate: number): boolean {
     if (!this.io.ready()) return false
+    // `voice_start` tears down the turn running on the server; mirror it here.
+    if (this.pending) this.fenceInFlightTurn()
     const turnId = newTurnId()
     this.voiceTurnId = turnId
     return this.io.send({ type: 'voice_start', conversation_id: conversationId, turn_id: turnId, sample_rate: sampleRate })
@@ -270,8 +284,7 @@ export class VoiceChannel {
 
   /**
    * Discard the open utterance without running a turn. A spoken turn still waiting for its reply is
-   * stopped and settled too: otherwise, after a stuck reply and a voice restart, every new
-   * utterance was refused as "already in progress".
+   * stopped and settled too.
    */
   cancelVoice() {
     const pending = this.pending

@@ -17,7 +17,7 @@ import { echoVerdict, sustainedLevel, testSignal, type EchoResult } from '@/voic
 import type { PcmPlayer } from '@/voice/player'
 import { replyClip } from '@/voice/replyClip'
 import { clearTimeout as clearNativeTimeout, setTimeout as setNativeTimeout, type TimerHandle } from '@/voice/timers'
-import { DEFAULT_TUNING, getTuning, resetTuning, updateTuning, useTuning, type VoiceTuning } from '@/voice/tuning'
+import { DEFAULT_TUNING, frameSpeech, getTuning, resetTuning, updateTuning, useTuning, vadConfigFrom, type VoiceTuning } from '@/voice/tuning'
 import { createVad } from '@/voice/vad'
 import { useVoice } from '@/voice/VoiceProvider'
 
@@ -40,9 +40,11 @@ interface Reading {
   threshold: number
   speaking: boolean
   output: number
+  /** The speech model's probability for the newest frame; null = loudness decided it. */
+  speech: number | null
 }
 
-const ZERO: Reading = { rms: 0, floor: 0, threshold: 0, speaking: false, output: 0 }
+const ZERO: Reading = { rms: 0, floor: 0, threshold: 0, speaking: false, output: 0, speech: null }
 
 function vadFor(tuning: VoiceTuning, whileSheTalks: boolean, onStart: () => void) {
   const vad = createVad(
@@ -50,13 +52,7 @@ function vadFor(tuning: VoiceTuning, whileSheTalks: boolean, onStart: () => void
     (event) => {
       if (event === 'speech-start') onStart()
     },
-    {
-      speechRatio: tuning.speechRatio,
-      minThreshold: tuning.minThreshold,
-      hangoverMs: tuning.hangoverMs,
-      minSpeechMs: tuning.minSpeechMs,
-      onsetGapMs: 120,
-    },
+    vadConfigFrom(tuning),
   )
   if (whileSheTalks) {
     vad.setMinSpeechMs(tuning.bargeInMinSpeechMs)
@@ -121,10 +117,10 @@ function DeveloperScreen() {
     const state = { capture: null as MicCapture | null, player: null, timer: null as ReturnType<typeof setInterval> | null, cancelled: false }
     bench.current = state
     try {
-      const capture = await startCapture(({ pcm, rms }) => {
-        vad.push(rms, pcm.length)
+      const capture = await startCapture(({ pcm, rms, speech }) => {
+        vad.push(rms, pcm.length, frameSpeech(speech, getTuning()))
         const s = vad.stats
-        latest.current = { rms, floor: s.noiseFloor, threshold: s.threshold, speaking: s.speaking, output: 0 }
+        latest.current = { rms, floor: s.noiseFloor, threshold: s.threshold, speaking: s.speaking, output: 0, speech: s.speech }
       })
       if (state.cancelled) {
         capture.stop()
@@ -157,8 +153,9 @@ function DeveloperScreen() {
     setMode('echo')
     setEchoStep('Listening to the room…')
     try {
-      const capture = await startCapture(({ pcm, rms }) => {
+      const capture = await startCapture(({ pcm, rms, speech }) => {
         let vadRms = rms
+        let vadSpeech = frameSpeech(speech, t)
         if (playing) {
           const output = player?.level ?? 0
           peakOutput = Math.max(peakOutput, output)
@@ -166,11 +163,12 @@ function DeveloperScreen() {
           // Same rule as the call: output-level gating, when it's on.
           if (t.outputGating && output > 0 && rms <= output * t.echoGateRatio) {
             vadRms = Math.min(rms, vad.stats.threshold * 0.999)
+            if (vadSpeech !== undefined) vadSpeech = 0
           }
         }
-        vad.push(vadRms, pcm.length)
+        vad.push(vadRms, pcm.length, vadSpeech)
         const s = vad.stats
-        latest.current = { rms, floor: s.noiseFloor, threshold: s.threshold, speaking: s.speaking, output: player?.level ?? 0 }
+        latest.current = { rms, floor: s.noiseFloor, threshold: s.threshold, speaking: s.speaking, output: player?.level ?? 0, speech: s.speech }
       })
       state.capture = capture
       state.timer = setInterval(() => setReading(latest.current), 100)
@@ -224,7 +222,7 @@ function DeveloperScreen() {
           <Meter label="Mic" value={reading.rms} scale={meterScale} marker={reading.threshold} color={colors.primary} />
           {mode === 'echo' ? <Meter label="Her output" value={reading.output} scale={0.5} color={colors.onSurfaceVariant} /> : null}
           <AppText role="bodySmall" color="onSurfaceVariant" style={styles.mono}>
-            {`rms ${reading.rms.toFixed(4)} · floor ${reading.floor.toFixed(4)} · threshold ${reading.threshold.toFixed(4)} · ${reading.speaking ? 'speaking' : 'quiet'} · ${route}`}
+            {`${reading.speech === null ? 'loudness' : `speech ${reading.speech.toFixed(2)}`} · rms ${reading.rms.toFixed(4)} · floor ${reading.floor.toFixed(4)} · threshold ${reading.threshold.toFixed(4)} · ${reading.speaking ? 'speaking' : 'quiet'} · ${route}`}
           </AppText>
           <View style={styles.buttons}>
             {mode === 'meter' ? (
@@ -267,8 +265,21 @@ function DeveloperScreen() {
 
         <SectionHeader title="VAD tuning" />
         <AppText role="bodySmall" color="onSurfaceVariant" style={styles.note}>
-          Saved on this phone and used by the next frame of a call. Defaults are the web app&apos;s values.
+          Saved on this phone and used by the next frame of a call. Loudness defaults are the web app&apos;s values.
         </AppText>
+        <SwitchRow
+          title="Speech model"
+          supporting="A small speech model (Silero) decides what's speech, not loudness, so noise doesn't count. Off: loudness only, to compare."
+          value={tuning.speechModel}
+          onValueChange={(speechModel) => updateTuning({ speechModel })}
+        />
+        {tuning.speechModel ? (
+          <>
+            <Stepper label="Speech model: start at" field="speechProb" step={0.05} digits={2} min={0.05} tuning={tuning} />
+            <Stepper label="Speech model: keep while" field="keepProb" step={0.05} digits={2} min={0.05} tuning={tuning} />
+          </>
+        ) : null}
+        <Stepper label="Longest utterance (ms, 0 = none)" field="maxUtteranceMs" step={1000} digits={0} min={0} tuning={tuning} />
         <Stepper label="Speech ratio" field="speechRatio" step={0.1} digits={1} min={1} tuning={tuning} />
         <Stepper label="Min threshold" field="minThreshold" step={0.001} digits={3} min={0.001} tuning={tuning} />
         <Stepper label="Hangover (ms)" field="hangoverMs" step={50} digits={0} min={100} tuning={tuning} />

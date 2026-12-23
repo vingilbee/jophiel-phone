@@ -63,16 +63,20 @@ class JophielSensesModule : Module() {
       Senses.stopReporting(context)
     }
 
+    // Fields come as JSON text: Expo can't convert a null inside a nested object (a Maps trip's
+    // `distance_text` during transit) into Map<String, Any?>, and the call crashed.
+
     /** JS sent these in a `sense` frame (seen at `at`, epoch ms). */
-    Function("noteSent") { fields: Map<String, Any?>, at: Double ->
+    Function("noteSent") { fieldsJson: String, at: Double ->
       val ctx = context
+      val fields = Store.fields(fieldsJson)
       Store.markHanded(ctx, fields)
       Store.markReported(ctx, fields, at.toLong())
     }
 
     /** No socket: send these with a background PUT now (a group switched off sends its nulls). */
-    Function("sendInBackground") { fields: Map<String, Any?>, at: Double ->
-      Reporter.sendInBackground(context, fields, at.toLong(), dedupe = false)
+    Function("sendInBackground") { fieldsJson: String, at: Double ->
+      Reporter.sendInBackground(context, Store.fields(fieldsJson), at.toLong(), dedupe = false)
     }
 
     /** Per field: the last value that reached the server, when it was sent, and since when it's had it. */
@@ -98,7 +102,7 @@ class JophielSensesModule : Module() {
      * sent in that lookup's `get_position` result; never stored or logged.
      */
     AsyncFunction("positionOnce") { promise: Promise ->
-      Senses.positionOnce(context) { location, error ->
+      Senses.positionOnce(context) { location, error, heading ->
         promise.resolve(
           if (location != null) {
             mapOf(
@@ -106,6 +110,10 @@ class JophielSensesModule : Module() {
               "longitude" to location.longitude,
               "accuracy" to location.accuracy.toDouble(),
               "fixAt" to location.time.toDouble(),
+            ) + (
+              heading?.let {
+                mapOf("heading" to it.degrees, "headingSource" to it.source, "headingReliable" to it.reliable)
+              } ?: emptyMap()
             )
           } else {
             mapOf("error" to (error ?: "no_fix"))

@@ -225,6 +225,48 @@ describe('hold (spoken barge-in)', () => {
   })
 })
 
+describe('a turn the server ended without saying so', () => {
+  test('a new utterance settles the turn still pending instead of being refused', async () => {
+    const { channel, sent, settled } = harness()
+    channel.startVoice('c1', 16000)
+    const first = (sent[0] as { turn_id: string }).turn_id
+    const stale = channel.endVoice('c1')
+    // Its `done` never comes; the user speaks again (voice_start stops it on the server too).
+    channel.startVoice('c1', 16000)
+    expect((await stale).status).toBe('cancelled')
+    expect(settled).toEqual([first])
+    const second = (last(sent.filter((f) => f.type === 'voice_start')) as { turn_id: string }).turn_id
+    const next = channel.endVoice('c1')
+    channel.handleFrame({ type: 'token', turn_id: second, content: 'answer' })
+    channel.handleFrame({ type: 'done', turn_id: second })
+    expect((await next).reply).toBe('answer')
+    // The first turn's late text stays out of the chat.
+    expect(channel.handleFrame({ type: 'token', turn_id: first, content: 'late' })).toBe(false)
+  })
+
+  test("another voice turn's transcript settles the one this phone still waits on", async () => {
+    const { channel, sent, settled } = harness()
+    channel.startVoice('c1', 16000)
+    const first = (sent[0] as { turn_id: string }).turn_id
+    const stale = channel.endVoice('c1')
+    // A hold given up here (resumed) but decided "turn" there: its transcript arrives.
+    channel.handleFrame({ type: 'transcript', turn_id: 'server-took-this', content: 'the boardroom' })
+    expect((await stale).status).toBe('cancelled')
+    expect(settled).toEqual([first])
+  })
+
+  test('its own transcript changes nothing', async () => {
+    const { channel, sent } = harness()
+    channel.startVoice('c1', 16000)
+    const turn = (sent[0] as { turn_id: string }).turn_id
+    const reply = channel.endVoice('c1')
+    channel.handleFrame({ type: 'transcript', turn_id: turn, content: 'hello' })
+    channel.handleFrame({ type: 'token', turn_id: turn, content: 'hi' })
+    channel.handleFrame({ type: 'done', turn_id: turn })
+    expect((await reply).status).toBe('completed')
+  })
+})
+
 describe('leaving and dropping', () => {
   test('leaving drops the utterance but not her reply: its text keeps going to the chat', () => {
     const { channel, sent, settled, calls } = harness()

@@ -1,4 +1,6 @@
-// Copied verbatim from ../app/frontend/src/audio/vad.ts at web commit db6ba59. Keep in step with it.
+// From ../app/frontend/src/audio/vad.ts at web commit db6ba59. The phone adds the speech model
+// (`speech` per frame from modules/jophiel-audio's Silero VAD) and the utterance cap; the loudness
+// path is the web's, kept in step with it.
 /**
  * Voice activity detection and utterance endpointing.
  *
@@ -7,11 +9,12 @@
  * silence; neither feels like talking to something. Instead: speech ends when
  * the user actually stops talking, detected as a run of quiet frames.
  *
- * Deliberately energy-based rather than a neural VAD (Silero et al). With
- * browser noise suppression already upstream, RMS plus an adaptive noise floor
- * is accurate enough for a push-to-talk-adjacent flow, and it costs no model
- * download and no inference on the audio thread. If it proves too eager in
- * noisy rooms, this module is the seam to swap Silero in behind.
+ * On the phone a frame can carry `speech`, the probability from a small speech
+ * model (Silero VAD, run natively): then it decides, not loudness. Seen on a bus
+ * 2026-12-22: loudness over a noise floor split sentences, let street noise hold
+ * the mic for up to a minute and sent clips of pure noise. Without `speech` (the
+ * model didn't load, an older build) RMS plus an adaptive noise floor decides,
+ * as on the web.
  */
 
 export interface VadConfig {
@@ -30,6 +33,15 @@ export interface VadConfig {
    * almost unreachable for normal talking.
    */
   onsetGapMs: number
+  /** Speech model: probability that starts speech (Silero's usual 0.5). */
+  speechProb: number
+  /** Speech model: while speaking, frames at least this likely still count (Silero's 0.15 under the start). */
+  keepProb: number
+  /**
+   * The longest one utterance can run without a pause that ends it: then it ends anyway, so nothing
+   * (noise the model still takes for speech, a stuck mic) holds the mic open. 0 = no cap.
+   */
+  maxUtteranceMs: number
 }
 
 export const DEFAULT_VAD: VadConfig = {
@@ -40,6 +52,9 @@ export const DEFAULT_VAD: VadConfig = {
   hangoverMs: 800,
   minSpeechMs: 150,
   onsetGapMs: 120,
+  speechProb: 0.5,
+  keepProb: 0.35,
+  maxUtteranceMs: 15_000,
 }
 
 export type VadEvent = 'speech-start' | 'speech-end'
@@ -65,16 +80,40 @@ export function createVad(
   let speaking = false
   let speechMs = 0
   let quietMs = 0
+  // Time since speech-start, short dips included: what the utterance cap counts.
+  let utteranceMs = 0
+  // The newest frame's speech probability, or null when that frame had none (loudness decided).
+  let lastSpeech: number | null = null
   // Time since the first loud frame of a not-yet-confirmed onset, gaps
   // included: what pre-roll needs to reach back to where speech began.
   let onsetElapsedMs = 0
 
   return {
-    /** Feed one captured frame. `samples` is the frame length. */
-    push(rms: number, samples: number) {
+    /**
+     * Feed one captured frame. `samples` is the frame length; `speech` the speech model's
+     * probability for it, when there is one.
+     */
+    push(rms: number, samples: number, speech?: number | null) {
       const frameMs = (samples / sampleRate) * 1000
       const threshold = Math.max(noiseFloor * speechRatio, config.minThreshold)
-      const loud = rms > threshold
+      const model = typeof speech === 'number' && Number.isFinite(speech)
+      lastSpeech = model ? (speech as number) : null
+      const loud = model
+        ? (speech as number) >= (speaking ? Math.min(config.keepProb, config.speechProb) : config.speechProb)
+        : rms > threshold
+
+      if (speaking) {
+        utteranceMs += frameMs
+        if (config.maxUtteranceMs > 0 && utteranceMs >= config.maxUtteranceMs) {
+          // Held open too long: end it here. What follows starts a new onset.
+          speaking = false
+          speechMs = 0
+          quietMs = 0
+          utteranceMs = 0
+          onEvent('speech-end', 0)
+          return
+        }
+      }
 
       if (loud) {
         quietMs = 0
@@ -82,6 +121,7 @@ export function createVad(
         if (!speaking) onsetElapsedMs += frameMs
         if (!speaking && speechMs >= minSpeechMs) {
           speaking = true
+          utteranceMs = 0
           onEvent('speech-start', onsetElapsedMs)
           onsetElapsedMs = 0
         }
@@ -96,6 +136,7 @@ export function createVad(
             speaking = false
             speechMs = 0
             quietMs = 0
+            utteranceMs = 0
             onEvent('speech-end', endedAgoMs)
           }
         } else if (speechMs > 0) {
@@ -143,6 +184,9 @@ export function createVad(
         speaking,
         speechMs,
         quietMs,
+        utteranceMs,
+        /** The newest frame's speech probability; null = loudness decided it. */
+        speech: lastSpeech,
       }
     },
     reset() {
@@ -155,6 +199,8 @@ export function createVad(
       speechMs = 0
       quietMs = 0
       onsetElapsedMs = 0
+      utteranceMs = 0
+      lastSpeech = null
     },
   }
 }

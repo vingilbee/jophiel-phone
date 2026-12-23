@@ -219,8 +219,10 @@ export interface SenseFrame {
   /** Phase 2 presence: the app is on screen. */
   visible: boolean
   last_active_at?: string
-  /** A voice call is on and the mic isn't muted: she may speak a nudge aloud to this socket. */
+  /** A voice call is on and the mic isn't muted: she hears you. */
   hearing_enabled: boolean
+  /** A voice call is on, muted or not (not paused for a phone call): what she says is spoken here. */
+  call_live: boolean
   /** No wake word on the phone yet (phase 9). */
   wake_armed: false
   voice_state: VoiceState

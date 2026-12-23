@@ -169,13 +169,13 @@ internal object Senses {
    * `location_off` (switched off on the phone), `no_fix` (nothing within the time).
    */
   @SuppressLint("MissingPermission") // checked first
-  fun positionOnce(context: Context, done: (Location?, String?) -> Unit) {
+  fun positionOnce(context: Context, done: (Location?, String?, HeadingReading?) -> Unit) {
     if (!Permissions.fineLocation(context) || (!appInFront() && !Permissions.backgroundLocation(context))) {
-      done(null, "no_permission")
+      done(null, "no_permission", null)
       return
     }
     if (!locationOn(context)) {
-      done(null, "location_off")
+      done(null, "location_off", null)
       return
     }
     try {
@@ -186,10 +186,14 @@ internal object Senses {
         .build()
       LocationServices.getFusedLocationProviderClient(context)
         .getCurrentLocation(request, CancellationTokenSource().token)
-        .addOnSuccessListener { done(it, if (it == null) "no_fix" else null) }
-        .addOnFailureListener { done(null, "no_fix") }
+        .addOnSuccessListener { location ->
+          // With a fix, which way the phone points too (PLAN_HEADING.md); a heading that can't be read is none.
+          if (location == null) done(null, "no_fix", null)
+          else Heading.read(context, location) { heading -> done(location, null, heading) }
+        }
+        .addOnFailureListener { done(null, "no_fix", null) }
     } catch (e: Exception) {
-      done(null, "no_fix")
+      done(null, "no_fix", null)
     }
   }
 

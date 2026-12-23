@@ -9,6 +9,7 @@ import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -23,8 +24,9 @@ import java.util.concurrent.TimeUnit
  * the accessibility service itself (no extra permission). Only Stop calls `onTakeover`: touching
  * the screen elsewhere doesn't stop her (2026-11-25, the user's decision), because telling your
  * touch from her own injected gestures misfired and cut her turns short. While her gesture runs
- * the banner lets touches through (`ownGesture`), so a tap where it sits reaches the app. Hidden
- * for the moment a screenshot is taken.
+ * the banner lets touches through (`ownGesture`), so a tap where it sits reaches the app, and a touch
+ * on Stop in that time is hers, never yours (2026-12-21: a tap of hers under Stop ended her turn, twice).
+ * Hidden for the moment a screenshot is taken.
  */
 internal class Banner(private val service: AccessibilityService, private val onTakeover: (by: String) -> Unit) {
   private val main = Handler(Looper.getMainLooper())
@@ -35,6 +37,10 @@ internal class Banner(private val service: AccessibilityService, private val onT
   /** Uptime ms until which the banner lets touches through (her gesture is running). */
   @Volatile
   private var ownUntil = 0L
+
+  /** Whether the banner takes touches now (main thread writes it). */
+  @Volatile
+  private var touchable = true
 
   @Volatile
   var showing = false
@@ -59,6 +65,7 @@ internal class Banner(private val service: AccessibilityService, private val onT
       windows.addView(banner, layout)
       view = banner
       params = layout
+      touchable = true
       showing = true
     } catch (e: Exception) {
       view = null
@@ -77,11 +84,14 @@ internal class Banner(private val service: AccessibilityService, private val onT
   /**
    * Her gesture is about to run for `durationMs` (called off the main thread; returns once the
    * banner lets touches through, so a tap where it sits reaches the app, not Stop), until shortly
-   * after it ends.
+   * after it ends. The new flag reaches Android's touch routing only with the window's next frame,
+   * so the first gesture of a run waits for it; the next ones find the banner already letting through.
    */
   fun ownGesture(durationMs: Long) {
-    ownUntil = SystemClock.uptimeMillis() + durationMs + ControlLogic.OWN_TOUCH_GRACE_MS
+    val wait = if (touchable) ControlLogic.BANNER_PASS_MS else 0L
+    ownUntil = SystemClock.uptimeMillis() + wait + durationMs + ControlLogic.OWN_TOUCH_GRACE_MS
     onMainAndWait { setTouchable(false) }
+    if (wait > 0) SystemClock.sleep(wait)
     main.postDelayed({ if (SystemClock.uptimeMillis() >= ownUntil) setTouchable(true) }, durationMs + ControlLogic.OWN_TOUCH_GRACE_MS + 10)
   }
 
@@ -99,6 +109,7 @@ internal class Banner(private val service: AccessibilityService, private val onT
       layout.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
     }
     runCatching { windows.updateViewLayout(banner, layout) }
+    this.touchable = touchable
   }
 
   @SuppressLint("SetTextI18n")
@@ -141,7 +152,13 @@ internal class Banner(private val service: AccessibilityService, private val onT
     return row
   }
 
-  private fun touched(by: String) = onTakeover(by)
+  private fun touched(by: String) {
+    if (ControlLogic.ownTouch(SystemClock.uptimeMillis(), ownUntil)) {
+      Log.i("JophielControl", "Stop touched during her own gesture: hers, not a takeover")
+      return
+    }
+    onTakeover(by)
+  }
 
   private fun dp(value: Float): Float = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, service.resources.displayMetrics)
 

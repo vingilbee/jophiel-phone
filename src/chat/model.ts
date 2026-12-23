@@ -25,6 +25,8 @@ export interface ChatItem {
   unprompted: boolean
   imageIds: string[]
   assetIds: string[]
+  /** Photos still on the phone, shown from there until the chat reloads. */
+  localPhotos?: string[]
   /**
    * Her spoken reply was cut off: characters of `text` you heard. The rest was written but never
    * said aloud, and shows faded. Null when you heard it all (or it wasn't spoken).
@@ -34,13 +36,23 @@ export interface ChatItem {
   activity: boolean
 }
 
+/** A photo attached on the phone: the app's own copy, and its id once the backend has it. */
+export interface QueuedPhoto {
+  key: string
+  uri: string
+  imageId?: string
+}
+
 /** A message written on the phone and not yet saved by the backend. Persisted. */
 export interface QueuedMessage {
   turnId: string
   content: string
   writtenAt: string
+  photos?: QueuedPhoto[]
   /** The backend rejected it, or never confirmed it after several tries. Not resent by itself. */
   failed?: boolean
+  /** Why it failed, in the server's or the phone's words. */
+  error?: string
 }
 
 export interface ChatState {
@@ -71,7 +83,8 @@ export type ChatAction =
   | { type: 'enqueue'; message: QueuedMessage }
   | { type: 'restoreQueue'; queue: QueuedMessage[] }
   | { type: 'expireUnconfirmedTurns' }
-  | { type: 'sendFailed'; turnId: string }
+  | { type: 'sendFailed'; turnId: string; reason?: string }
+  | { type: 'photoUploaded'; turnId: string; photoKey: string; imageId: string }
   | { type: 'retryQueued'; turnId: string }
   | { type: 'deleteQueued'; turnId: string }
   | { type: 'clearError' }
@@ -262,8 +275,9 @@ function applyFrame(state: ChatState, frame: ServerFrame, now: string): ChatStat
         status: 'completed',
         streaming: false,
         unprompted: false,
-        imageIds: [],
+        imageIds: photoIds(queued),
         assetIds: [],
+        localPhotos: queued.photos?.map((photo) => photo.uri),
         heardChars: null,
         activity: false,
       }
@@ -412,7 +426,21 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       return { ...state, queue: [...restored, ...state.queue] }
     }
     case 'sendFailed':
-      return { ...state, queue: state.queue.map((q) => (q.turnId === action.turnId ? { ...q, failed: true } : q)) }
+      return {
+        ...state,
+        queue: state.queue.map((q) =>
+          q.turnId === action.turnId ? { ...q, failed: true, ...(action.reason ? { error: action.reason } : {}) } : q,
+        ),
+      }
+    case 'photoUploaded':
+      return {
+        ...state,
+        queue: state.queue.map((q) =>
+          q.turnId === action.turnId
+            ? { ...q, photos: q.photos?.map((p) => (p.key === action.photoKey ? { ...p, imageId: action.imageId } : p)) }
+            : q,
+        ),
+      }
     case 'retryQueued': {
       // Back in line at the end: it goes out after everything already sent or waiting, which is
       // where the chat shows it. It keeps when it was written, so a long delay is still visible
@@ -423,7 +451,13 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         ...state,
         queue: [
           ...state.queue.filter((q) => q.turnId !== action.turnId),
-          { turnId: retried.turnId, content: retried.content, writtenAt: retried.writtenAt },
+          {
+            turnId: retried.turnId,
+            content: retried.content,
+            writtenAt: retried.writtenAt,
+            // Uploaded again: the backend may have turned the message down because a photo was gone there.
+            ...(retried.photos ? { photos: retried.photos.map(({ key, uri }) => ({ key, uri })) } : {}),
+          },
         ],
       }
     }
@@ -465,6 +499,11 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
   }
 }
 
+/** The ids the backend knows this message's photos by. */
+export function photoIds(message: QueuedMessage): string[] {
+  return (message.photos ?? []).flatMap((photo) => (photo.imageId ? [photo.imageId] : []))
+}
+
 function queuedItem(queued: QueuedMessage): ChatItem {
   return {
     key: `q:${queued.turnId}`,
@@ -480,6 +519,7 @@ function queuedItem(queued: QueuedMessage): ChatItem {
     unprompted: false,
     imageIds: [],
     assetIds: [],
+    localPhotos: queued.photos?.map((photo) => photo.uri),
     heardChars: null,
     activity: false,
   }

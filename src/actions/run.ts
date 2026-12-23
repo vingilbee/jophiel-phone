@@ -28,7 +28,16 @@ import {
 } from './protocol'
 
 export type PositionAnswer =
-  | { latitude: number; longitude: number; accuracy: number; fixAt: number; error?: undefined }
+  | {
+      latitude: number
+      longitude: number
+      accuracy: number
+      fixAt: number
+      heading?: number
+      headingSource?: 'course' | 'compass'
+      headingReliable?: boolean
+      error?: undefined
+    }
   | { error: 'no_permission' | 'location_off' | 'no_fix' | 'not_supported' }
 
 /** What a native device action answered (`data`: `opened` / `target`). */
@@ -141,6 +150,14 @@ async function getPosition(deps: ActionDeps): Promise<ActionResult> {
     lng: answer.longitude,
     accuracy_m: Math.round(answer.accuracy),
     fix_at: new Date(answer.fixAt).toISOString(),
+  }
+  // A heading goes only whole and in range; an older native module sends none.
+  const { heading, headingSource } = answer
+  if (typeof heading === 'number' && Number.isFinite(heading) && heading >= 0 && heading <= 360
+      && (headingSource === 'course' || headingSource === 'compass')) {
+    data.heading_deg = Math.round(heading * 10) / 10
+    data.heading_source = headingSource
+    data.heading_accuracy = answer.headingReliable === false ? 'unreliable' : 'ok'
   }
   return { status: 'done', data }
 }

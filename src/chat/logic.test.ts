@@ -134,6 +134,74 @@ describe('push plan', () => {
   })
 })
 
+describe('photos on a waiting message', () => {
+  const { chatReducer, initialChatState, visibleItems } = require('./model') as typeof import('./model')
+  const { PhotoLater, PhotoRejected, PhotoUploader, MAX_TRIES } = require('../photos/uploader') as typeof import('../photos/uploader')
+  const message = () => ({ turnId: 'a', content: '', writtenAt: '2026-12-21T10:00:00Z', photos: [{ key: 'p1', uri: 'file:///1.jpg' }, { key: 'p2', uri: 'file:///2.jpg' }] })
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+  function setup(upload: (key: string) => Promise<string>) {
+    let state = chatReducer(initialChatState, { type: 'enqueue', message: message() })
+    const calls: string[] = []
+    const uploader = new PhotoUploader(
+      (photo) => { calls.push(photo.key); return upload(photo.key) },
+      {
+        onUploaded: (turnId, photoKey, imageId) => { state = chatReducer(state, { type: 'photoUploaded', turnId, photoKey, imageId }) },
+        onFailed: (turnId) => { state = chatReducer(state, { type: 'sendFailed', turnId }) },
+      },
+      () => pump(),
+      (run, ms) => { const timer = setTimeout(run, ms); return () => clearTimeout(timer) },
+    )
+    let ready = 0
+    const pump = () => { const next = pickNextSend(state.queue, null, 0); if (next && uploader.ensure(next)) ready++ }
+    return { pump, uploader, calls, state: () => state, ready: () => ready }
+  }
+
+  test('each is uploaded once, then the message can go, and the chat keeps showing them', async () => {
+    const t = setup(async (key) => `id-${key}`)
+    t.pump(); t.pump()
+    await tick(); await tick()
+    expect(t.calls).toEqual(['p1', 'p2'])
+    expect(t.ready()).toBe(1)
+    const s = chatReducer(t.state(), { type: 'frame', now: '2026-12-21T10:00:01Z', frame: { type: 'ack', turn_id: 'a', user_message_id: 'm', conversation_id: 'c' } as never })
+    expect(s.queue).toEqual([])
+    const [item] = visibleItems(s)
+    expect(item?.imageIds).toEqual(['id-p1', 'id-p2'])
+    expect(item?.localPhotos).toEqual(['file:///1.jpg', 'file:///2.jpg'])
+  })
+  test('a rejected photo fails the message; trying again uploads all of them again', async () => {
+    const t = setup(async (key) => { if (key === 'p2') throw new PhotoRejected('no'); return 'x' })
+    t.pump()
+    await tick(); await tick()
+    expect(t.state().queue[0]?.failed).toBe(true)
+    const again = chatReducer(t.state(), { type: 'retryQueued', turnId: 'a' }).queue[0]
+    expect(again?.failed).toBeUndefined()
+    expect(again?.photos).toEqual(message().photos)
+  })
+  test('a failed try waits, and a new connection tries at once', async () => {
+    let down = true
+    const t = setup(async () => { if (down) throw new Error('offline'); return 'x' })
+    t.pump()
+    await tick()
+    t.pump()
+    expect(t.calls.length).toBe(1)
+    for (let i = 1; i < MAX_TRIES + 2; i++) { t.uploader.reset(); t.pump(); await tick() }
+    expect(t.state().queue[0]?.failed).toBeUndefined()
+    down = false
+    t.uploader.reset(); t.pump()
+    await tick(); await tick()
+    expect(t.ready()).toBe(1)
+    t.uploader.reset()
+  })
+  test('too many uploads only waits', async () => {
+    const t = setup(async () => { throw new PhotoLater('slow down') })
+    t.pump()
+    await tick()
+    expect(t.state().queue[0]?.failed).toBeUndefined()
+    t.uploader.reset()
+  })
+})
+
 describe('rejected messages do not block the queue', () => {
   const { addStrike, MAX_STRIKES } = require('./queue') as typeof import('./queue')
   test('the queue moves past a failed message', () => {
