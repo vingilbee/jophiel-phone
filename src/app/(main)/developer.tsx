@@ -16,7 +16,7 @@ import { CAPTURE_SAMPLE_RATE, type MicCapture } from '@/voice/capture'
 import { echoVerdict, sustainedLevel, testSignal, type EchoResult } from '@/voice/echoTest'
 import type { PcmPlayer } from '@/voice/player'
 import type { LineOutcome } from '@/voice/lines'
-import { replyClip } from '@/voice/replyClip'
+import { openingOf, replyClip } from '@/voice/replyClip'
 import { clearTimeout as clearNativeTimeout, setTimeout as setNativeTimeout, type TimerHandle } from '@/voice/timers'
 import { DEFAULT_TUNING, frameSpeech, getTuning, resetTuning, updateTuning, useTuning, vadConfigFrom, type VoiceTuning } from '@/voice/tuning'
 import { createVad } from '@/voice/vad'
@@ -334,7 +334,6 @@ function DeveloperScreen() {
 
 /** Time to go back to the chat and start talking (or ask her for something long). */
 const LINE_DELAY_MS = 8_000
-const LINE_SECONDS = 1.8
 
 function lineResult({ status, heardChars, cutInOn }: LineOutcome, chars: number): string {
   const over = cutInOn === 'user' ? ' over you' : cutInOn === 'her' ? ' over her reply' : ''
@@ -343,7 +342,7 @@ function lineResult({ status, heardChars, cutInOn }: LineOutcome, chars: number)
 }
 
 /**
- * Live guidance, the audio half: a stand-in line (the start of her last reply, or the test signal)
+ * Live guidance, the audio half: a stand-in line (the start of her last reply, always her own voice)
  * said during a call. Nothing is sent to the server or shown in the chat.
  */
 function LineTest({ onResult }: { onResult: (text: string) => void }) {
@@ -355,14 +354,19 @@ function LineTest({ onResult }: { onResult: (text: string) => void }) {
 
   // Not cleared on leaving the screen: the point is to be back in the chat when it comes.
   const run = (when: 'soon' | 'now') => {
+    if (!replyClip()) {
+      onResult('Let her say something aloud first: the line is a piece of her last reply.')
+      return
+    }
     setPending(true)
     setNativeTimeout(() => {
-      const clip = replyClip() ?? { sampleRate: 24000, pcm: testSignal(24000, LINE_SECONDS) }
+      const clip = replyClip()
+      if (!clip) return
       const text = 'a stand-in line for the test'
       const given = sayRef.current({
         id: `test-${Date.now()}`,
         text,
-        pcm: clip.pcm.slice(0, Math.round(clip.sampleRate * LINE_SECONDS)),
+        pcm: openingOf(clip.pcm, clip.sampleRate),
         sampleRate: clip.sampleRate,
         when,
         onOutcome: (outcome) => {
@@ -385,7 +389,7 @@ function LineTest({ onResult }: { onResult: (text: string) => void }) {
         {pending
           ? 'Coming…'
           : (last ??
-            'Start a call first. The line comes 8 s after you press: go back to the chat and talk, or let her talk. A turn cuts in; a heads-up waits for a pause.')}
+            'Start a call and let her say something first. The line comes 8 s after you press: go back to the chat and talk, or let her talk. A turn cuts in; a heads-up waits for a pause.')}
       </AppText>
       <View style={styles.buttons}>
         <Button label="Turn in 8 s" variant="tonal" icon="arrow-left-top" disabled={!live || pending} onPress={() => run('now')} />
