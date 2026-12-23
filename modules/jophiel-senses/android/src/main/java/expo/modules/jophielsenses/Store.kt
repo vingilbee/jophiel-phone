@@ -247,6 +247,8 @@ internal object Store {
    */
   fun normalize(value: Any?): Any? = when (value) {
     null, JSONObject.NULL -> null
+    is JSONArray -> List(value.length()) { normalize(value.opt(it)) }
+    is List<*> -> value.map { normalize(it) }
     is Number -> value.toDouble().let { if (it == Math.floor(it) && !it.isInfinite()) it.toInt() else it }
     is JSONObject -> sortedMapOf<String, Any?>().apply { value.keys().forEach { put(it, normalize(value.opt(it))) } }
     is Map<*, *> -> sortedMapOf<String, Any?>().apply { value.forEach { (k, v) -> if (k is String) put(k, normalize(v)) } }
@@ -257,7 +259,14 @@ internal object Store {
   fun json(value: Any?): Any = when (val v = normalize(value)) {
     null -> JSONObject.NULL
     is Map<*, *> -> JSONObject().apply { v.forEach { (k, item) -> put(k as String, json(item)) } }
+    is List<*> -> JSONArray().apply { v.forEach { put(json(it)) } }
     else -> v
+  }
+
+  /** Fields JS sent as JSON text, as plain values (objects as maps, JSON null as null). */
+  fun fields(text: String): Map<String, Any?> {
+    val obj = JSONObject(text)
+    return obj.keys().asSequence().associateWith { normalize(obj.opt(it)) }
   }
 }
 

@@ -101,9 +101,9 @@ describe('mapsUrl', () => {
     expect(mapsUrl(nav({ mode: 'bicycle' }))).toBe('google.navigation:q=-6.26,106.81&mode=b')
   })
 
-  test('transit goes through a Maps URL, with the place id when known', () => {
+  test('transit opens its directions through a Maps URL, with the place id when known', () => {
     expect(mapsUrl(nav({ mode: 'transit', placeId: 'ChIJ1' }))).toBe(
-      'https://www.google.com/maps/dir/?api=1&destination=-6.26%2C106.81&destination_place_id=ChIJ1&travelmode=transit&dir_action=navigate',
+      'https://www.google.com/maps/dir/?api=1&destination=-6.26%2C106.81&destination_place_id=ChIJ1&travelmode=transit',
     )
   })
 
@@ -175,6 +175,26 @@ describe('runAction', () => {
     expect(delivered).toEqual([
       ['a1', { status: 'done', data: { lat: -6.2, lng: 106.8, accuracy_m: 12, fix_at: new Date(NOW - 5_000).toISOString() } }],
     ])
+  })
+
+  test('get_position carries the heading whole, and drops a broken one', async () => {
+    const fix = { latitude: -6.2, longitude: 106.8, accuracy: 12.4, fixAt: NOW - 5_000 }
+    const cases: [object, object][] = [
+      [{ heading: 47.53, headingSource: 'compass', headingReliable: true },
+        { heading_deg: 47.5, heading_source: 'compass', heading_accuracy: 'ok' }],
+      [{ heading: 300, headingSource: 'course', headingReliable: false },
+        { heading_deg: 300, heading_source: 'course', heading_accuracy: 'unreliable' }],
+      [{ heading: 400, headingSource: 'compass' }, {}],
+      [{ heading: 10 }, {}],
+      [{ heading: Number.NaN, headingSource: 'course' }, {}],
+    ]
+    for (const [extra, sent] of cases) {
+      const { deps, delivered } = fakeDeps({ position: async () => ({ ...fix, ...extra }) })
+      await runAction(action({ action: 'get_position', args: {} }), deps)
+      expect(delivered).toEqual([['a1', { status: 'done', data: {
+        lat: -6.2, lng: 106.8, accuracy_m: 12, fix_at: new Date(NOW - 5_000).toISOString(), ...sent,
+      } }]])
+    }
   })
 
   test('get_position: no permission and location off are refusals, no fix a failure', async () => {

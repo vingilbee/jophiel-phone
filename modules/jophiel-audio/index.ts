@@ -9,8 +9,11 @@ import { NativeModule, requireOptionalNativeModule } from 'expo'
 export type AudioRoute = 'speaker' | 'headphones' | 'bluetooth' | 'earpiece' | 'none'
 
 export type JophielAudioEvents = {
-  /** One 20 ms mic frame: 16 kHz mono 16-bit PCM (little endian, base64) and its RMS (0–1). */
-  onFrame: (event: { pcm: string; rms: number }) => void
+  /**
+   * One 20 ms mic frame: 16 kHz mono 16-bit PCM (little endian, base64), its RMS (0–1) and, once the
+   * speech model (Silero VAD, assets/silero_vad.onnx) has loaded, how likely the newest 32 ms is speech.
+   */
+  onFrame: (event: { pcm: string; rms: number; speech?: number }) => void
   /** Everything queued has played. */
   onPlaybackDrained: () => void
   /** A call or another app took the audio (`focus_lost`), or the mic stopped working (`mic_lost`). */

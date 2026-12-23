@@ -23,14 +23,23 @@ internal object AppMatcher {
 
   /**
    * The app she means by `name`: an exact label first, then a unique label starting with it, then a
-   * unique label containing it. Several labels at the best level → ambiguous (she asks you).
+   * unique label containing it, and last a unique label contained in the name whose other words are
+   * in its package ("Google Maps" is the app labelled "Maps", com.google.android.apps.maps; not
+   * "Google"). Several labels at the best level → ambiguous (she asks you).
    */
   fun match(name: String, apps: List<App>): AppMatch {
     val wanted = key(name)
     if (wanted.isEmpty()) return AppMatch.NotFound
+    val words = words(name)
     val keyed = apps.distinctBy { it.packageName }.map { key(it.label) to it }
-    for (level in listOf<(String) -> Boolean>({ it == wanted }, { it.startsWith(wanted) }, { it.contains(wanted) })) {
-      val hits = keyed.filter { level(it.first) }.map { it.second }
+    val levels = listOf<(String, App) -> Boolean>(
+      { label, _ -> label == wanted },
+      { label, _ -> label.startsWith(wanted) },
+      { label, _ -> label.contains(wanted) },
+      { label, app -> label.isNotEmpty() && wanted.contains(label) && coveredBy(words, label, app.packageName) },
+    )
+    for (level in levels) {
+      val hits = keyed.filter { (label, app) -> level(label, app) }.map { it.second }
       if (hits.size == 1) return AppMatch.Found(hits[0])
       if (hits.size > 1) {
         // The same label twice (a work profile, a clone): still one app for her.
@@ -39,6 +48,19 @@ internal object AppMatcher {
       }
     }
     return AppMatch.NotFound
+  }
+
+  private fun words(text: String): List<String> =
+    Normalizer.normalize(text, Normalizer.Form.NFD)
+      .replace(Regex("\\p{M}+"), "")
+      .lowercase()
+      .split(Regex("[^\\p{L}\\p{N}]+"))
+      .filter { it.isNotEmpty() }
+
+  /** Every word of the name is in the label or is one of the package's parts. */
+  private fun coveredBy(words: List<String>, label: String, packageName: String): Boolean {
+    val parts = packageName.lowercase().split('.', '_').toSet()
+    return words.isNotEmpty() && words.all { label.contains(it) || it in parts }
   }
 }
 

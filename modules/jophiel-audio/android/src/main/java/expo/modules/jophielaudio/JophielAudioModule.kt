@@ -124,6 +124,9 @@ class JophielAudioModule : Module() {
 
   @Volatile private var muted = false
 
+  /** Set when the speech model's memory of earlier audio should go (unmuted); the capture thread clears it. */
+  @Volatile private var speechReset = false
+
   private var lastMicRestart = 0L
 
   // ---- Playback ----
@@ -190,6 +193,7 @@ class JophielAudioModule : Module() {
 
     OnCreate {
       VoiceCallService.listener = callListener
+      SpeechDetector.get(context) // starts loading the speech model off the main thread
     }
 
     /** Fires `onTimer(id)` once after `ms`, on a native thread that keeps going in the background. */
@@ -244,6 +248,8 @@ class JophielAudioModule : Module() {
 
     /** Stop delivering frames without tearing the mic down. */
     Function("setMuted") { value: Boolean ->
+      // Unmuted: the speech model starts fresh (the capture thread resets it).
+      if (muted && !value) speechReset = true
       muted = value
     }
 
@@ -622,6 +628,8 @@ class JophielAudioModule : Module() {
     var playing = false
     // Armed when her playback ends; disarmed by real sound or by the one restart.
     var armed = false
+    // A new mic: the speech model starts from nothing.
+    SpeechDetector.current()?.reset()
     while (captureGeneration == generation) {
       var filled = 0
       while (filled < FRAME_SAMPLES) {
@@ -676,11 +684,19 @@ class JophielAudioModule : Module() {
         bytes[2 * i + 1] = ((sample shr 8) and 0xff).toByte()
       }
       val rms = sqrt(sumSquares / FRAME_SAMPLES)
+      val detector = SpeechDetector.current()
+      if (speechReset) {
+        speechReset = false
+        detector?.reset()
+      }
+      val speech = detector?.push(frame)
       emit(
         "onFrame",
         Bundle().apply {
           putString("pcm", Base64.encodeToString(bytes, Base64.NO_WRAP))
           putDouble("rms", rms)
+          // Absent while the speech model isn't loaded: the app's loudness VAD decides.
+          if (speech != null) putDouble("speech", speech.toDouble())
         },
       )
     }

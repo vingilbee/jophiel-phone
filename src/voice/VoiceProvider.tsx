@@ -87,7 +87,9 @@ export function VoiceProvider({ children }: { children: ReactNode }) {
       onAudioStart: (rate, unprompted) => {
         if (sessionRef.current.state === 'off') return
         beginReplyClip(rate)
-        if (unprompted) sessionRef.current.beginUnpromptedSpeech()
+        // A reply to a message typed during the call arrives while idle, like her own: the same bookkeeping,
+        // or playback ends with the call stuck on speaking.
+        if (unprompted || sessionRef.current.state === 'idle') sessionRef.current.beginUnpromptedSpeech()
       },
       onAudio: (pcm, rate) => {
         if (sessionRef.current.state === 'off') return
@@ -112,9 +114,11 @@ export function VoiceProvider({ children }: { children: ReactNode }) {
     setVoiceSense({
       speaking: session.state === 'listening' && !session.muted,
       hearingEnabled: live && !session.muted,
+      // Muted, the call stays spoken: she can still talk to you. A phone call has the audio: it doesn't.
+      callLive: live && !session.pausedForCall,
       voiceState: session.state,
     })
-  }, [session.state, session.muted, live, setVoiceSense])
+  }, [session.state, session.muted, session.pausedForCall, live, setVoiceSense])
 
   // The screen stays on during a call.
   useEffect(() => {

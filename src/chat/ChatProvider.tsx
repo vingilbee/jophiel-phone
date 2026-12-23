@@ -55,10 +55,12 @@ export interface VoiceSense {
   speaking: boolean
   /** A call is on and the mic isn't muted. */
   hearingEnabled: boolean
+  /** A call is on, muted or not, and not paused for a phone call: her voice plays here. */
+  callLive: boolean
   voiceState: VoiceState
 }
 
-const VOICE_OFF: VoiceSense = { speaking: false, hearingEnabled: false, voiceState: 'off' }
+const VOICE_OFF: VoiceSense = { speaking: false, hearingEnabled: false, callLive: false, voiceState: 'off' }
 
 const ChatContext = createContext<Chat | null>(null)
 
@@ -126,6 +128,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
             visible: appState.current === 'active',
             last_active_at: new Date().toISOString(),
             hearing_enabled: voiceSense.current.hearingEnabled,
+            call_live: voiceSense.current.callLive,
             wake_armed: false,
             voice_state: voiceSense.current.voiceState,
           }),
