@@ -15,6 +15,7 @@ import { audioAvailable, createPlayer, currentRoute, startCapture, type AudioRou
 import { CAPTURE_SAMPLE_RATE, type MicCapture } from '@/voice/capture'
 import { echoVerdict, sustainedLevel, testSignal, type EchoResult } from '@/voice/echoTest'
 import type { PcmPlayer } from '@/voice/player'
+import type { LineOutcome } from '@/voice/lines'
 import { replyClip } from '@/voice/replyClip'
 import { clearTimeout as clearNativeTimeout, setTimeout as setNativeTimeout, type TimerHandle } from '@/voice/timers'
 import { DEFAULT_TUNING, frameSpeech, getTuning, resetTuning, updateTuning, useTuning, vadConfigFrom, type VoiceTuning } from '@/voice/tuning'
@@ -263,6 +264,9 @@ function DeveloperScreen() {
           </View>
         </View>
 
+        <SectionHeader title="Lines during a call" />
+        <LineTest onResult={setSnack} />
+
         <SectionHeader title="VAD tuning" />
         <AppText role="bodySmall" color="onSurfaceVariant" style={styles.note}>
           Saved on this phone and used by the next frame of a call. Loudness defaults are the web app&apos;s values.
@@ -324,6 +328,69 @@ function DeveloperScreen() {
         </View>
       </ScrollView>
       <Snackbar message={snack} onDismiss={() => setSnack(null)} />
+    </View>
+  )
+}
+
+/** Time to go back to the chat and start talking (or ask her for something long). */
+const LINE_DELAY_MS = 8_000
+const LINE_SECONDS = 1.8
+
+function lineResult({ status, heardChars, cutInOn }: LineOutcome, chars: number): string {
+  const over = cutInOn === 'user' ? ' over you' : cutInOn === 'her' ? ' over her reply' : ''
+  if (status === 'dropped') return 'Not played'
+  return status === 'played' ? `Played${over}` : `Cut off at ${Math.round((heardChars / chars) * 100)}%${over}`
+}
+
+/**
+ * Live guidance, the audio half: a stand-in line (the start of her last reply, or the test signal)
+ * said during a call. Nothing is sent to the server or shown in the chat.
+ */
+function LineTest({ onResult }: { onResult: (text: string) => void }) {
+  const { session, live } = useVoice()
+  const [last, setLast] = useState<string | null>(null)
+  const [pending, setPending] = useState(false)
+  const sayRef = useRef(session.sayLine)
+  sayRef.current = session.sayLine
+
+  // Not cleared on leaving the screen: the point is to be back in the chat when it comes.
+  const run = (when: 'soon' | 'now') => {
+    setPending(true)
+    setNativeTimeout(() => {
+      const clip = replyClip() ?? { sampleRate: 24000, pcm: testSignal(24000, LINE_SECONDS) }
+      const text = 'a stand-in line for the test'
+      const given = sayRef.current({
+        id: `test-${Date.now()}`,
+        text,
+        pcm: clip.pcm.slice(0, Math.round(clip.sampleRate * LINE_SECONDS)),
+        sampleRate: clip.sampleRate,
+        when,
+        onOutcome: (outcome) => {
+          const result = `${when === 'now' ? 'Turn' : 'Heads-up'}: ${lineResult(outcome, text.length)}`
+          setPending(false)
+          setLast(result)
+          onResult(result)
+        },
+      })
+      if (!given) {
+        setPending(false)
+        onResult('No call, or this build can’t play lines. Rebuild the app.')
+      }
+    }, LINE_DELAY_MS)
+  }
+
+  return (
+    <View style={styles.block}>
+      <AppText role="bodyMedium" color="onSurfaceVariant">
+        {pending
+          ? 'Coming…'
+          : (last ??
+            'Start a call first. The line comes 8 s after you press: go back to the chat and talk, or let her talk. A turn cuts in; a heads-up waits for a pause.')}
+      </AppText>
+      <View style={styles.buttons}>
+        <Button label="Turn in 8 s" variant="tonal" icon="arrow-left-top" disabled={!live || pending} onPress={() => run('now')} />
+        <Button label="Heads-up in 8 s" variant="tonal" icon="timer-outline" disabled={!live || pending} onPress={() => run('soon')} />
+      </View>
     </View>
   )
 }

@@ -63,6 +63,9 @@ private const val DEAD_MIC_RETRY_MS = 3_000L
 /** Queue empty, audio still unplayed and the head not moving for this long: pad with silence. */
 private const val STALL_PAD_AFTER_MS = 150L
 
+/** A line whose playback head hasn't moved for this long never will (the output went away): end it. */
+private const val LINE_STALL_MS = 2_000L
+
 /**
  * Voice audio for Jophiel: microphone capture and reply playback in one Android voice-communication
  * session. Capture and playback have to live together: only then does Android's echo canceller have
@@ -71,6 +74,10 @@ private const val STALL_PAD_AFTER_MS = 150L
  *
  * Always a voice call, headphones included (owner's choice, 2026-11-21): only call mode lets a
  * Bluetooth earbud's mic work (SCO), at the price of Android's narrower call audio.
+ *
+ * A second track plays one short line at a time over the reply (live guidance: "left here"): the
+ * reply is held where it is while the line plays and goes on from the same sample after it. The hold
+ * is separate from `pause` (the user talking over her), so each ends on its own.
  *
  * JS owns all the logic (VAD, barge-in, segments, jitter cushion); this module only moves audio and
  * reports clocks and levels. Positions are in frames of the current playback track, counted from
@@ -152,6 +159,18 @@ class JophielAudioModule : Module() {
 
   private val levels = ArrayDeque<LevelBlock>()
 
+  // ---- A line over the reply ----
+
+  private var lineTrack: AudioTrack? = null
+
+  /** The line playing now (or the last one): what `playLine` returned and `onLineEnded` carries. */
+  private var lineToken = 0
+  private var lineSamples = ShortArray(0)
+  private var lineRate = 0
+
+  /** The reply waits: a line is playing, or the short gap after it. */
+  private var heldForLine = false
+
   // ---- Phase 5: the call's clock, and the call service ----
 
   /**
@@ -182,6 +201,7 @@ class JophielAudioModule : Module() {
     Events(
       "onFrame",
       "onPlaybackDrained",
+      "onLineEnded",
       "onInterrupted",
       "onRouteChanged",
       "onFocusRegained",
@@ -284,12 +304,36 @@ class JophielAudioModule : Module() {
         if (!paused) return@withLock
         paused = false
         try {
-          track?.play()
+          if (!haltedLocked()) track?.play()
         } catch (e: IllegalStateException) {
           Log.w(TAG, "resume failed", e)
         }
         wake.signalAll()
       }
+    }
+
+    /**
+     * Play one whole line now, over the reply: it's held where it is and goes on `gapMs` after the
+     * line. A line still playing is replaced. Returns the line's token, or -1 if it can't play.
+     */
+    Function("playLine") { pcm: ByteArray, sampleRate: Int, gapMs: Int ->
+      return@Function playLineInternal(pcm, sampleRate, gapMs)
+    }
+
+    /** Cut the line off (no `onLineEnded`) and let the reply go on. Returns the frames of it that played. */
+    Function("stopLine") {
+      return@Function lock.withLock {
+        val played = linePlayedLocked()
+        stopLineLocked()
+        releaseLineHoldLocked()
+        endSessionIfIdle()
+        played.toDouble()
+      }
+    }
+
+    /** RMS (0–1) of the line playing right now; 0 with none. */
+    Function("lineLevel") {
+      return@Function lock.withLock { lineLevelLocked() }
     }
 
     /** Immediate and total: everything queued and playing is dropped (barge-in). */
@@ -318,6 +362,8 @@ class JophielAudioModule : Module() {
     Function("endSession") {
       stopCaptureInternal()
       lock.withLock {
+        stopLineLocked()
+        heldForLine = false
         releaseTrackLocked()
         endSessionIfIdle()
       }
@@ -339,6 +385,8 @@ class JophielAudioModule : Module() {
       }
       stopCaptureInternal()
       lock.withLock {
+        stopLineLocked()
+        heldForLine = false
         releaseTrackLocked()
         endSessionIfIdle()
       }
@@ -407,7 +455,7 @@ class JophielAudioModule : Module() {
 
   /** Called with the lock held: once neither capture nor playback is running, give everything back. */
   private fun endSessionIfIdle() {
-    if (!sessionActive || recorder != null || track != null) return
+    if (!sessionActive || recorder != null || track != null || lineTrack != null) return
     val manager = audioManager
     sessionActive = false
     try {
@@ -709,14 +757,17 @@ class JophielAudioModule : Module() {
   private fun herVoicePlaying(): Boolean {
     if (!lock.tryLock()) return true
     try {
-      return track != null && !playbackIdleLocked()
+      return lineTrack != null || (track != null && !playbackIdleLocked())
     } finally {
       lock.unlock()
     }
   }
 
   /** Called with the lock held. Nothing queued and everything written has played. */
-  private fun playbackIdleLocked(): Boolean = !paused && queue.isEmpty() && headLocked() >= writtenEnd
+  private fun playbackIdleLocked(): Boolean = !haltedLocked() && queue.isEmpty() && headLocked() >= writtenEnd
+
+  /** Called with the lock held. The reply isn't moving: the user is talking over her, or a line plays. */
+  private fun haltedLocked(): Boolean = paused || heldForLine
 
   /** The mic went dead (exact zeros): close it and open it again, same session. */
   private fun restartDeadMic(generation: Int) {
@@ -806,6 +857,32 @@ class JophielAudioModule : Module() {
       Log.w(TAG, "no audio focus for playback", e)
       return false
     }
+    val created = buildTrackLocked(sampleRate)
+    if (created == null) {
+      endSessionIfIdle()
+      return false
+    }
+    track = created
+    trackRate = sampleRate
+    acceptedEnd = 0
+    writtenEnd = 0
+    levels.clear()
+    queue.clear()
+    drainedSent = true
+    if (!haltedLocked()) {
+      try {
+        created.play()
+      } catch (e: IllegalStateException) {
+        Log.w(TAG, "play failed", e)
+      }
+    }
+    val generation = ++playbackGeneration
+    writerThread = Thread({ writeLoop(created, generation) }, "jophiel-audio-playback").also { it.start() }
+    return true
+  }
+
+  /** Called with the lock held. A streaming voice-call track on the recorder's session, or null. */
+  private fun buildTrackLocked(sampleRate: Int): AudioTrack? {
     val attributes = AudioAttributes.Builder()
       .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
       .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
@@ -833,8 +910,7 @@ class JophielAudioModule : Module() {
     }
     if (created == null || created.state != AudioTrack.STATE_INITIALIZED) {
       created?.release()
-      endSessionIfIdle()
-      return false
+      return null
     }
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
       // Start as soon as 20 ms is buffered, not when the whole buffer is full.
@@ -844,23 +920,7 @@ class JophielAudioModule : Module() {
         Log.w(TAG, "start threshold not set", e)
       }
     }
-    track = created
-    trackRate = sampleRate
-    acceptedEnd = 0
-    writtenEnd = 0
-    levels.clear()
-    queue.clear()
-    drainedSent = true
-    if (!paused) {
-      try {
-        created.play()
-      } catch (e: IllegalStateException) {
-        Log.w(TAG, "play failed", e)
-      }
-    }
-    val generation = ++playbackGeneration
-    writerThread = Thread({ writeLoop(created, generation) }, "jophiel-audio-playback").also { it.start() }
-    return true
+    return created
   }
 
   /** Called with the lock held. */
@@ -898,7 +958,7 @@ class JophielAudioModule : Module() {
 
   /** Called with the lock held. */
   private fun levelLocked(): Double {
-    if (track == null || paused) return 0.0
+    if (track == null || haltedLocked()) return 0.0
     val head = headLocked()
     while (levels.isNotEmpty() && levels.first().end <= head) levels.removeFirst()
     val block = levels.firstOrNull() ?: return 0.0
@@ -920,7 +980,10 @@ class JophielAudioModule : Module() {
         val block = current
         if (block == null) {
           val head = headLocked()
-          if (!paused) {
+          if (haltedLocked()) {
+            // Not moving on purpose; the stall clock starts again once it goes on.
+            stalledSince = SystemClock.uptimeMillis()
+          } else {
             if (head >= writtenEnd) {
               if (!drainedSent) {
                 drainedSent = true
@@ -961,5 +1024,155 @@ class JophielAudioModule : Module() {
         }
       }
     }
+  }
+
+  // ---------------------------------------------------------------------------------------------
+  // A line over the reply
+
+  private fun playLineInternal(pcm: ByteArray, sampleRate: Int, gapMs: Int): Int {
+    if (pcm.size < 2 || sampleRate <= 0) return -1
+    lock.withLock {
+      try {
+        beginSessionLocked()
+      } catch (e: CodedException) {
+        Log.w(TAG, "no audio focus for a line", e)
+        return -1
+      }
+      stopLineLocked()
+      val target = buildTrackLocked(sampleRate)
+      if (target == null) {
+        releaseLineHoldLocked()
+        endSessionIfIdle()
+        return -1
+      }
+      val samples = ShortArray(pcm.size / 2)
+      for (i in samples.indices) {
+        samples[i] = ((pcm[2 * i].toInt() and 0xff) or (pcm[2 * i + 1].toInt() shl 8)).toShort()
+      }
+      lineTrack = target
+      lineSamples = samples
+      lineRate = sampleRate
+      // The reply stops before the first word of the line, not under it.
+      heldForLine = true
+      try {
+        track?.pause()
+        target.play()
+      } catch (e: IllegalStateException) {
+        Log.w(TAG, "line failed to start", e)
+        stopLineLocked()
+        releaseLineHoldLocked()
+        endSessionIfIdle()
+        return -1
+      }
+      val token = ++lineToken
+      Thread({ lineLoop(target, samples, token, max(0, gapMs).toLong()) }, "jophiel-audio-line").start()
+      return token
+    }
+  }
+
+  private fun lineLoop(target: AudioTrack, samples: ShortArray, token: Int, gapMs: Long) {
+    Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
+    lock.withLock {
+      // Silence behind the line, a whole buffer of it: a track may not start (or play its end out)
+      // on less than that.
+      val padded = samples.copyOf(samples.size + target.bufferSizeInFrames)
+      var offset = 0
+      var lastHead = -1L
+      var movedAt = SystemClock.uptimeMillis()
+      while (lineTrack === target) {
+        val head = linePlayedLocked()
+        if (head >= samples.size) break
+        if (head != lastHead) {
+          lastHead = head
+          movedAt = SystemClock.uptimeMillis()
+        } else if (SystemClock.uptimeMillis() - movedAt > LINE_STALL_MS) {
+          Log.w(TAG, "line stalled at $head of ${samples.size}")
+          break
+        }
+        if (offset < padded.size) {
+          val written = try {
+            target.write(padded, offset, padded.size - offset, AudioTrack.WRITE_NON_BLOCKING)
+          } catch (e: Exception) {
+            Log.w(TAG, "line write failed", e)
+            break
+          }
+          if (written < 0) {
+            Log.w(TAG, "line write error $written")
+            break
+          }
+          offset += written
+        }
+        wake.await(10, TimeUnit.MILLISECONDS)
+      }
+      if (lineTrack !== target) return // cut off or replaced: whoever did that settles it
+      val played = linePlayedLocked()
+      stopLineLocked()
+      emit(
+        "onLineEnded",
+        Bundle().apply {
+          putInt("token", token)
+          putDouble("playedFrames", played.toDouble())
+        },
+      )
+      // A breath before she picks her sentence up again; none when there's nothing to pick up.
+      val until = SystemClock.uptimeMillis() + gapMs
+      while (lineToken == token && track != null && SystemClock.uptimeMillis() < until) {
+        wake.await(10, TimeUnit.MILLISECONDS)
+      }
+      if (lineToken != token || lineTrack != null) return // another line took over the hold
+      releaseLineHoldLocked()
+      endSessionIfIdle()
+    }
+  }
+
+  /** Called with the lock held. Drops the line's track; the reply stays held (see releaseLineHoldLocked). */
+  private fun stopLineLocked() {
+    val current = lineTrack ?: return
+    lineTrack = null
+    try {
+      current.pause()
+      current.flush()
+    } catch (e: IllegalStateException) {
+      Log.w(TAG, "line stop failed", e)
+    }
+    current.release()
+    wake.signalAll()
+  }
+
+  /** Called with the lock held. The reply goes on, unless the user is talking over it. */
+  private fun releaseLineHoldLocked() {
+    if (!heldForLine) return
+    heldForLine = false
+    try {
+      if (!haltedLocked()) track?.play()
+    } catch (e: IllegalStateException) {
+      Log.w(TAG, "reply resume after a line failed", e)
+    }
+    wake.signalAll()
+  }
+
+  /** Called with the lock held. Frames of the line that have played, never more than it has. */
+  private fun linePlayedLocked(): Long {
+    val current = lineTrack ?: return 0
+    val head = try {
+      current.playbackHeadPosition.toLong() and 0xffffffffL
+    } catch (e: IllegalStateException) {
+      0L
+    }
+    return min(head, lineSamples.size.toLong())
+  }
+
+  /** Called with the lock held. */
+  private fun lineLevelLocked(): Double {
+    if (lineTrack == null) return 0.0
+    val start = linePlayedLocked().toInt()
+    val end = min(lineSamples.size, start + max(1, lineRate * LEVEL_BLOCK_MS / 1000))
+    if (start >= end) return 0.0
+    var sumSquares = 0.0
+    for (i in start until end) {
+      val scaled = lineSamples[i] / 32768.0
+      sumSquares += scaled * scaled
+    }
+    return sqrt(sumSquares / (end - start))
   }
 }

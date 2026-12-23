@@ -1,5 +1,6 @@
 import JophielAudio, { type AudioRoute, type CallAction } from '../../modules/jophiel-audio'
 import { startNativeCapture, type CaptureFrame, type MicCapture } from './capture'
+import { createLinePlayer, type LinePlayer } from './lines'
 import { createPcmPlayer, type PcmPlayer } from './player'
 import { clearTimeout, setTimeout } from './timers'
 
@@ -41,6 +42,22 @@ export function createPlayer(): PcmPlayer {
     onDrained: (listener) => audio.addListener('onPlaybackDrained', listener),
     clock: { setTimeout, clearTimeout },
   })
+}
+
+/** Lines said over the call (./lines). Null in a build whose audio module can't play them yet. */
+export function createLines(events: Parameters<typeof createLinePlayer>[1]): LinePlayer | null {
+  const audio = native()
+  if (!audio.playLine) return null
+  return createLinePlayer(
+    {
+      playLine: (pcm, sampleRate, gapMs) => audio.playLine?.(pcm, sampleRate, gapMs) ?? -1,
+      stopLine: () => audio.stopLine?.() ?? 0,
+      lineLevel: () => audio.lineLevel?.() ?? 0,
+      onLineEnded: (listener) => audio.addListener('onLineEnded', listener),
+      clock: { setTimeout, clearTimeout },
+    },
+    events,
+  )
 }
 
 const noSubscription = { remove() {} }

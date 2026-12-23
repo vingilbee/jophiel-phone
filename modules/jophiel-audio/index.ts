@@ -16,6 +16,8 @@ export type JophielAudioEvents = {
   onFrame: (event: { pcm: string; rms: number; speech?: number }) => void
   /** Everything queued has played. */
   onPlaybackDrained: () => void
+  /** The line `playLine` started is over by itself (not after `stopLine`); how much of it played. */
+  onLineEnded: (event: { token: number; playedFrames: number }) => void
   /** A call or another app took the audio (`focus_lost`), or the mic stopped working (`mic_lost`). */
   onInterrupted: (event: { reason: 'focus_lost' | 'mic_lost' }) => void
   /** Output moved (headphones plugged in or out). */
@@ -57,6 +59,16 @@ declare class JophielAudioModule extends NativeModule<JophielAudioEvents> {
   playedFrames(): number
   /** RMS of the audio playing right now, 0 when paused or silent. */
   level(): number
+  /**
+   * Plays one whole line over the reply, on its own track: the reply is held where it is and goes on
+   * `gapMs` after the line, unless `pause` holds it too. Returns the line's token, or -1 if it can't
+   * play. Missing in a build made before live guidance.
+   */
+  playLine?(pcm: Uint8Array, sampleRate: number, gapMs: number): number
+  /** Cuts the line off (no `onLineEnded`); returns the frames of it that played. */
+  stopLine?(): number
+  /** RMS of the line playing right now, 0 with none. */
+  lineLevel?(): number
   route(): AudioRoute
   /** Stops capture and playback and gives the audio mode and focus back to Android. */
   endSession(): void

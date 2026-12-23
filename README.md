@@ -62,6 +62,13 @@ An older build still runs; the call button just stays hidden (no audio module).
 - **Settings → Developer** (dev builds only): mic meter, the echo test for the S21 (step 4.2b),
   live VAD tuning and the echo fallbacks. Tuning is saved on the phone; **Copy** puts it on the
   clipboard as JSON.
+- **Lines during a call** (live guidance, the audio half): `session.sayLine` plays a line fetched
+  ahead (`src/voice/lines.ts`) on its own native track. A `now` line cuts in: her reply is held and
+  goes on from the same word, and what you're saying keeps being recorded. A `soon` line waits for a
+  pause and is dropped if `stillWanted` says no. While a line plays and you aren't talking, the mic
+  sends nothing (`src/voice/micGate.ts`), so she never hears herself as you. `onOutcome` says whether
+  it played, how much was heard and who it cut in on. Nothing calls it yet but the Developer screen's
+  **Lines during a call** (a stand-in line, 8 s after you press). Needs a build with this module.
 
 ## Release build (real phone over Tailscale)
 
@@ -92,7 +99,7 @@ off (it stripped WorkManager's constructor and crashed the app on launch).
 | `bun start` | Metro for the dev build |
 | `bun run typecheck` | `tsc --noEmit` |
 | `bun run lint` | oxlint |
-| `bun test src` | unit tests (store/merge, queue, ticks, backoff, markdown, notification grouping, voice frames/fencing, VAD, player) |
+| `bun test src` | unit tests (store/merge, queue, ticks, backoff, markdown, notification grouping, voice frames/fencing, VAD, player, lines, mic gate) |
 | `bun run gen:api` | regenerate `src/api/types.gen.ts` from the backend's `/openapi.json` |
 
 ## Layout
