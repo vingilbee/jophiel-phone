@@ -12,27 +12,37 @@ internal data class GuideLine(
   val distanceM: Int,
   val text: String,
   val raw: String,
+  /** Written for a step still to come: it's for the first one in those words. */
+  val ahead: Boolean = false,
 )
 
-internal data class GuideTrip(val id: String, val revision: Int, val lines: List<GuideLine>)
+/** `stepRepeat`: which of the steps in a row in the same words its lines are for ([GuideFollow.repeat]). */
+internal data class GuideTrip(val id: String, val revision: Int, val lines: List<GuideLine>, val stepRepeat: Int = 0)
 
 /**
  * Live guidance, the decision: which line is due now, from what Maps shows on this phone and the
  * lines last read from the backend. The step is this phone's, so a line written ahead for the next
  * step is ready the moment Maps shows it, before the backend knows. A line is given at most once,
  * and one heads-up and one turn line at most while Maps stays on a step. Pure; times are ms.
+ *
+ * Two steps in a row can read the same ("Turn left", then "Turn left"). Only the distance tells: the
+ * point is suddenly further than the one they were close to, or Maps' count of the trip's metres is
+ * past it. That has to hold for [HOLD_MS], as Maps flickers for a second or two.
  */
 internal class GuideFollow {
   private class Given(val line: GuideLine, val at: Step, var metres: Double?)
 
-  /** One step, while Maps stays on it. */
-  private class Step(val text: String, val since: Long) {
+  /** One step, while Maps stays on it. `repeat`: how many in the same words came right before it. */
+  private class Step(val text: String, val since: Long, val repeat: Int = 0) {
     var soonSaid = false
     var nowSaid = false
     /** The last distance Maps gave for it, when it first showed it, and how far along the trip that was. */
     var known: Double? = null
     var knownAt = 0L
     var knownProgress: Int? = null
+    var knownLength: Int? = null
+    /** Since when what Maps shows is about a point after this one. */
+    var pastSince: Long? = null
   }
 
   companion object {
@@ -40,6 +50,14 @@ internal class GuideFollow {
     const val FLICKER_MS = 5_000L
     /** A step Maps never gives a distance for is at hand; "Rerouting..." and the like are gone sooner than this. */
     const val HELD_MS = 3_000L
+    /** The next step in the same words has to show for this long. */
+    const val HOLD_MS = 2_000L
+    /** As near as this, the step may be behind them at the next update. */
+    private const val NEAR_M = 60.0
+    /** The point moved this much further: more than Maps' rounding, which was seen to wobble by 15 m. */
+    private const val FURTHER_M = 25.0
+    /** Past the point by this much, by Maps' count, with the same words still there. */
+    private const val PAST_M = 15.0
     private const val WALKING_M_PER_S = 1.4
   }
 
@@ -54,6 +72,9 @@ internal class GuideFollow {
   /** Maps' step now, null when it shows no trip. */
   val step: String? get() = if (shown) current?.text else null
 
+  /** Steps in a row in Maps' present words before this one: what tells the backend it's another. */
+  val repeat: Int get() = if (shown) current?.repeat ?: 0 else 0
+
   val guiding: Boolean get() = trip != null
 
   /** Lines that may still be said. */
@@ -64,7 +85,7 @@ internal class GuideFollow {
 
   /** What Maps shows now. True when that's another step than before (or no trip any more). */
   fun moved(now: Navigation?, at: Long): Boolean {
-    val was = step
+    val was = current.takeIf { shown }
     shown = now != null
     metres = MapsTrip.metres(now?.distanceText)
     progress = now?.progress
@@ -75,14 +96,39 @@ internal class GuideFollow {
       before = current?.let { it to at }
       current = back ?: Step(text, at)
     }
-    val here = current
-    val told = metres
-    if (here != null && told != null && told != here.known) {
-      here.known = told
-      here.knownAt = at
-      here.knownProgress = progress
+    if (now != null) current?.let { here ->
+      if (!past(here, now)) {
+        here.pastSince = null
+        know(here, now, at)
+        return@let
+      }
+      val since = here.pastSince ?: at.also { here.pastSince = it }
+      if (at - since >= HOLD_MS) current = Step(here.text, since, here.repeat + 1).also { know(it, now, at) }
     }
-    return step != was
+    return current.takeIf { shown } !== was
+  }
+
+  private fun know(here: Step, now: Navigation, at: Long) {
+    val told = metres ?: return
+    if (told == here.known) return
+    here.known = told
+    here.knownAt = at
+    here.knownProgress = now.progress
+    here.knownLength = now.length
+  }
+
+  /** What Maps shows now, in the words of `here`, is about a point after it. */
+  private fun past(here: Step, now: Navigation): Boolean {
+    val known = here.known ?: return false
+    val told = metres
+    val from = here.knownProgress
+    val along = now.progress
+    if (from == null || along == null || now.length != here.knownLength) {
+      return told != null && known <= NEAR_M && told - known >= FURTHER_M
+    }
+    val point = from + known
+    return if (told == null) along - point >= PAST_M
+      else point - along <= NEAR_M && along + told - point >= FURTHER_M
   }
 
   /**
@@ -122,7 +168,7 @@ internal class GuideFollow {
   fun due(at: Long): GuideLine? {
     val here = current ?: return null
     val left = left(at) ?: return null
-    val ready = waiting.filter { same(it.stepText) == here.text && left <= it.distanceM }
+    val ready = waiting.filter { isFor(it, here) && left <= it.distanceM }
       .sortedBy { if (it.source == "her") 0 else 1 }
     val line = ready.firstOrNull { !it.soon && !here.nowSaid }
       ?: ready.firstOrNull { it.soon && !here.soonSaid && !here.nowSaid }
@@ -131,6 +177,10 @@ internal class GuideFollow {
     given[line.id] = Given(line, here, measured(at))
     return line
   }
+
+  /** The backend may not have heard yet that this is another step in the same words: then its lines are the last one's. */
+  private fun isFor(line: GuideLine, here: Step) =
+    same(line.stepText) == here.text && here.repeat == (if (line.ahead) 0 else trip?.stepRepeat ?: 0)
 
   private fun stillHere(g: Given) = shown && g.at === current && !(g.line.soon && g.at.nowSaid)
 

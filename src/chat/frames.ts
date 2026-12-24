@@ -25,9 +25,35 @@ export interface StoredMessage {
   heard_chars?: number | null
   /**
    * Phase 7: `phone_activity` is a quiet line in the conversation ("Opened Maps → Kemang Village",
-   * "Used your location once"), not a message bubble. Absent: a message.
+   * "Used your location once"), not a message bubble. `trip`: a Maps trip she guides, one entry
+   * that opens to its lines. Absent: a message.
    */
-  kind?: 'message' | 'phone_activity' | null
+  kind?: 'message' | 'phone_activity' | 'trip' | null
+  /** Kind `trip`. */
+  trip?: Trip | null
+}
+
+/** A line that reached you on a trip she guided. */
+export interface TripLine {
+  id: string
+  /** The wording that was said. */
+  text: string
+  /** `maps`: Maps' own instruction, read in her voice while hers wasn't ready. */
+  source: 'her' | 'maps'
+  /** `notified`: shown with a buzz, no call was on. */
+  status: 'played' | 'cut' | 'notified'
+  /** Cut off: characters of `text` you heard. */
+  heard_chars: number | null
+  at: string
+}
+
+export interface Trip {
+  /** She's guiding it now. */
+  on: boolean
+  started_at: string
+  ended_at: string | null
+  /** In the order they reached you. */
+  lines: TripLine[]
 }
 
 /**
@@ -92,6 +118,8 @@ export type ServerFrame =
       /** A late answer: this replaces the text of the line already shown with this id ("sent, no answer yet"). */
       replaces?: boolean
     }
+  /** Live guidance: the trip's entry in the chat, whole each time (it began, a line reached you, it ended). */
+  | { type: 'trip'; conversation_id: string; message_id: string; text: string; created_at: string; trip: Trip }
   /** Live guidance: the trip she's guiding changed; the phone reads it again (src/guidance). */
   | { type: 'guidance'; trip_id: string; revision: number }
 
@@ -99,7 +127,7 @@ const HANDLED = new Set([
   'meta', 'history', 'ack', 'seen', 'token', 'sticker', 'nudge_start', 'nudge_token', 'nudge_sticker',
   'nudge_end', 'reply_interrupted', 'state', 'done', 'stopped', 'error',
   'transcript', 'audio_start', 'audio_segment', 'audio_end', 'barge_resolved',
-  'phone_action', 'phone_activity', 'guidance',
+  'phone_action', 'phone_activity', 'trip', 'guidance',
 ])
 
 /** Parse a text frame; frames the phone doesn't handle (thought, subagent…) give null. */
@@ -194,6 +222,8 @@ export interface NavigationState {
   next_step: string
   distance_text: string | null
   eta_text: string | null
+  /** Steps in a row in these same words right before this one; left out when there were none. */
+  step_repeat?: number
 }
 
 /**

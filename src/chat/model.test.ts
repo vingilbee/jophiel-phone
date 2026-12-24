@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
-import type { ServerFrame, StoredMessage } from './frames'
+import { linesLabel, toRows } from './format'
+import type { ServerFrame, StoredMessage, Trip, TripLine } from './frames'
 import { chatReducer, initialChatState, isReplying, isThinking, visibleItems, type ChatState } from './model'
 
 const NOW = '2026-11-20T10:00:00.000Z'
@@ -333,5 +334,58 @@ describe('phone activity lines (phase 7)', () => {
       ['p1', true, null],
     ])
     expect(s.activeTurns).toEqual(['t1'])
+  })
+})
+
+describe('a trip she guides (live guidance)', () => {
+  const said: TripLine = { id: 'l1', text: 'Left here', source: 'her', status: 'played', heard_chars: null, at: '2026-12-23T09:31:00Z' }
+  const frame = (lines: TripLine[], ended: string | null = null): ServerFrame => ({
+    type: 'trip',
+    conversation_id: 'c1',
+    message_id: 'g1',
+    text: ended ? 'Guided your trip' : 'Guiding your trip',
+    created_at: '2026-12-23T09:30:00',
+    trip: { on: ended === null, started_at: '2026-12-23T09:30:00Z', ended_at: ended, lines },
+  })
+  const before = stored({ id: 'm1', role: 'user', content: 'guide me', created_at: '2026-12-23T09:29:00' })
+  const after = stored({ id: 'm2', role: 'user', content: 'nice day', created_at: '2026-12-23T09:40:00' })
+
+  test('one entry, updated where the trip began, never a message of hers', () => {
+    let s = run(initialChatState, { type: 'history', conversation_id: 'c1', messages: [before] }, frame([]))
+    s = run(s, { type: 'nudge_start', conversation_id: 'c1', reason: 'x', message_id: 'n1' }, { type: 'nudge_token', content: 'hey' }, { type: 'nudge_end' })
+    s = run(s, frame([said]), frame([said], '2026-12-23T09:50:00Z'))
+    const items = visibleItems(s)
+    expect(items.map((i) => [i.id, i.text])).toEqual([['m1', 'guide me'], ['g1', 'Guided your trip'], ['n1', 'hey']])
+    expect(items[1]?.trip?.lines).toEqual([said])
+    expect(items[1]?.at).toBe('2026-12-23T09:30:00Z')
+    // It breaks her run of bubbles.
+    expect(toRows(items).map((row) => row.firstOfRun)).toEqual([true, true, true])
+  })
+
+  test('an entry this chat had not got yet goes where the trip began; another conversation has its own', () => {
+    let s = run(initialChatState, { type: 'history', conversation_id: 'c1', messages: [before, after] }, frame([said]))
+    expect(visibleItems(s).map((i) => i.id)).toEqual(['m1', 'g1', 'm2'])
+    s = run(s, { ...frame([]), conversation_id: 'other', message_id: 'g2' } as ServerFrame)
+    expect(visibleItems(s)).toHaveLength(3)
+  })
+
+  test('from the history too, and it settles no turn', () => {
+    let s = enqueue(initialChatState, 't1')
+    s = run(s, { type: 'ack', turn_id: 't1', user_message_id: 'm1', conversation_id: 'c1' })
+    const trip: Trip = { on: true, started_at: '2026-12-23T09:30:00Z', ended_at: null, lines: [said] }
+    s = run(s, {
+      type: 'history',
+      conversation_id: 'c1',
+      messages: [{ ...before, turn_id: 't1' }, stored({ id: 'g1', role: 'assistant', content: 'Guiding your trip', turn_id: 't1', kind: 'trip', trip })],
+    })
+    expect(visibleItems(s)[1]?.trip).toEqual(trip)
+    expect(s.activeTurns).toEqual(['t1'])
+  })
+
+  test('what it says closed', () => {
+    expect(linesLabel({ on: true, lines: [] })).toBe('no lines yet')
+    expect(linesLabel({ on: false, lines: [] })).toBe('no lines')
+    expect(linesLabel({ on: false, lines: [said] })).toBe('1 line')
+    expect(linesLabel({ on: true, lines: [said, said] })).toBe('2 lines')
   })
 })

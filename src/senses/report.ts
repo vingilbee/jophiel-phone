@@ -74,8 +74,14 @@ function checkNavigation(value: unknown): NavigationState | undefined {
   const distance_text = objectText(raw.distance_text, false, 40)
   const eta_text = objectText(raw.eta_text, false, 80)
   if (next_step === undefined || distance_text === undefined || eta_text === undefined) return undefined
-  return { next_step, distance_text, eta_text }
+  // Only when it says something: a bad one is left out rather than costing the whole report.
+  const repeat = raw.step_repeat
+  const counted = typeof repeat === 'number' && Number.isInteger(repeat) && repeat > 0 && repeat <= MAX_REPEAT
+  return { next_step, distance_text, eta_text, ...(counted ? { step_repeat: repeat } : {}) }
 }
+
+/** The server's limit. */
+const MAX_REPEAT = 1000
 
 /** Equal values (phase 8's objects compared by content). */
 export function sameValue(a: unknown, b: unknown): boolean {

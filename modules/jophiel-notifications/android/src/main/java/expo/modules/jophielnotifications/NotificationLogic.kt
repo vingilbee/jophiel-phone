@@ -280,6 +280,8 @@ internal data class Navigation(
   /** How far along the trip, in metres, and its length, where Maps gives them (its progress bar). Never sent. */
   val progress: Int? = null,
   val length: Int? = null,
+  /** Steps in a row in these same words before this one (GuideFollow counts them): sent only when there were. */
+  val repeat: Int = 0,
 )
 
 internal object MapsTrip {
@@ -316,10 +318,10 @@ internal object MapsTrip {
     return Navigation(step, clip(distance, 40), clip(eta, 80))
   }
 
-  /** Sent when the step or the arrival changes, not on every distance tick. */
+  /** Sent when the step (another one in the same words too) or the arrival changes, not on every distance tick. */
   fun worthSending(previous: Navigation?, next: Navigation?): Boolean {
     if (previous == null || next == null) return previous != next
-    return previous.nextStep != next.nextStep || previous.etaText != next.etaText
+    return previous.nextStep != next.nextStep || previous.repeat != next.repeat || previous.etaText != next.etaText
   }
 
   private val AMOUNT = Regex("""^(\d+)(?:([.,])(\d+))?\s?(m|km|ft|mi|yd)$""", RegexOption.IGNORE_CASE)

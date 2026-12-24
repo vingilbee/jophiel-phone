@@ -202,6 +202,7 @@ class NotificationLogicTest {
     assertFalse(MapsTrip.worthSending(a, a.copy(distanceText = "200 m")))
     assertTrue(MapsTrip.worthSending(a, a.copy(etaText = "19:31")))
     assertTrue(MapsTrip.worthSending(a, a.copy(nextStep = "Turn right")))
+    assertTrue(MapsTrip.worthSending(a, a.copy(repeat = 1)))
     assertTrue(MapsTrip.worthSending(null, a))
     assertTrue(MapsTrip.worthSending(a, null))
     assertFalse(MapsTrip.worthSending(null, null))

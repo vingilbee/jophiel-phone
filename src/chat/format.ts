@@ -44,9 +44,16 @@ export interface ChatRow {
   dayDivider: string | null
 }
 
-/** Who a row belongs to for grouping: an activity line is neither side's and breaks a run. */
+/** Who a row belongs to for grouping: an activity line or a trip is neither side's and breaks a run. */
 function sender(item: ChatItem | undefined): string | undefined {
-  return item && (item.activity ? 'activity' : item.role)
+  return item && (item.activity || item.trip ? 'activity' : item.role)
+}
+
+/** "3 lines", "1 line"; "no lines yet" while she guides, "no lines" after. */
+export function linesLabel(trip: { on: boolean; lines: readonly unknown[] }): string {
+  const count = trip.lines.length
+  if (count === 0) return trip.on ? 'no lines yet' : 'no lines'
+  return count === 1 ? '1 line' : `${count} lines`
 }
 
 /** Group items into rows: runs per sender (broken by a new day) and date dividers. Oldest first. */

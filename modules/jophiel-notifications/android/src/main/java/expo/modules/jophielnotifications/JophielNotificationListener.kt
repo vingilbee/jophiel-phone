@@ -281,10 +281,11 @@ class JophielNotificationListener : NotificationListenerService() {
     }
   }
 
-  private fun reportNavigation(next: Navigation?) {
-    logTrip(next)
+  private fun reportNavigation(shown: Navigation?) {
+    logTrip(shown)
     // Every update, distance-only ones too: her lines are timed by it (nothing of it is sent).
-    Guidance.moved(this, next)
+    val repeat = Guidance.moved(this, shown)
+    val next = shown?.copy(repeat = repeat)
     if (!MapsTrip.worthSending(navigation, next)) {
       navigation = next
       return
@@ -296,6 +297,7 @@ class JophielNotificationListener : NotificationListenerService() {
         .put("next_step", it.nextStep)
         .put("distance_text", it.distanceText ?: JSONObject.NULL)
         .put("eta_text", it.etaText ?: JSONObject.NULL)
+        .apply { if (it.repeat > 0) put("step_repeat", it.repeat) }
     }
     Fields.report(this, "navigation", value)
   }

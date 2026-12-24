@@ -467,6 +467,11 @@ describe('phase 8: now playing, the Maps trip, messages_on', () => {
       eta_text: null,
     })
     expect(checkValue('navigation', { distance_text: '300 m' })).toBeUndefined()
+    const step = { next_step: 'Turn left', distance_text: null, eta_text: null }
+    expect(checkValue('navigation', { ...step, step_repeat: 1 })).toEqual({ ...step, step_repeat: 1 })
+    expect(checkValue('navigation', { ...step, step_repeat: 0 })).toEqual(step)
+    expect(checkValue('navigation', { ...step, step_repeat: 'x' })).toEqual(step)
+    expect(changes({ navigation: { ...step, step_repeat: 1 } }, { navigation: step })).toEqual({ navigation: { ...step, step_repeat: 1 } })
     expect(checkValue('messages_on', true)).toBe(true)
     expect(groupOf('media')).toBe('notifications')
     expect(groupOf('messages_on')).toBe('notifications')

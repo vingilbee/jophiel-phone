@@ -83,6 +83,10 @@ She guides a Google Maps trip with lines written ahead; the phone says each at i
   one less the metres walked since, by its progress bar's count, else at walking pace.
 - **On a call** (muted too) `src/guidance` fetches the audio ahead and says the line. **With no call**,
   or if JS doesn't answer in 1.5 s, it's a notification with a buzz (channel "Directions").
+- **Which step**: Maps' words, and for two steps in a row in the same words the distance: suddenly further than
+  a point you were close to, or Maps' metre count 15 m past it, for 2 s. The backend hears of it as
+  `navigation.step_repeat`.
+- **In the chat** a trip is one entry where it began (`TripEntry`), opening to the lines that reached you.
 - What became of each line is kept on the phone until the backend has it.
 - `trip_distances.csv` (`adb pull /sdcard/Android/data/com.jophiel.app/files/trip_distances.csv`): each
   update of Maps' notification in numbers, never a street.

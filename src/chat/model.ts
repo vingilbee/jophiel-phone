@@ -1,5 +1,5 @@
 import { heardCut } from '@/voice/heardText'
-import { serverTime, stripStickers, type MessageStatus, type ServerFrame, type StoredMessage } from './frames'
+import { serverTime, stripStickers, type MessageStatus, type ServerFrame, type StoredMessage, type Trip } from './frames'
 
 /**
  * 🕓 written, not yet saved · ✓ saved by the backend · ✓✓ her chat worker picked it up ·
@@ -34,6 +34,8 @@ export interface ChatItem {
   heardChars: number | null
   /** Phase 7: a quiet activity line ("Opened Maps → …", "Used your location once"), not a bubble. */
   activity: boolean
+  /** Live guidance: a trip she guides, one entry (not a bubble) that opens to its lines. */
+  trip?: Trip
 }
 
 /** A photo attached on the phone: the app's own copy, and its id once the backend has it. */
@@ -120,8 +122,13 @@ export function arrivedLate(writtenAt: string | null | undefined, savedAt: strin
   return Date.parse(savedAt) - Date.parse(writtenAt) > LATE_AFTER_MS ? savedAt : null
 }
 
+/** Not something anyone said: a quiet phone line, or a trip. */
+function isNote(message: StoredMessage): boolean {
+  return message.kind === 'phone_activity' || message.kind === 'trip'
+}
+
 export function fromStored(message: StoredMessage, seenIds: ReadonlySet<string> = new Set()): ChatItem {
-  const isUser = message.role === 'user' && message.kind !== 'phone_activity'
+  const isUser = message.role === 'user' && !isNote(message)
   const createdAt = serverTime(message.created_at)
   const writtenAt = message.written_at ? serverTime(message.written_at) : null
   const at = (isUser && writtenAt) || createdAt
@@ -141,6 +148,7 @@ export function fromStored(message: StoredMessage, seenIds: ReadonlySet<string> 
     assetIds: message.asset_ids ?? [],
     heardChars: storedHeard(message),
     activity: message.kind === 'phone_activity',
+    ...(message.kind === 'trip' && message.trip ? { trip: message.trip } : {}),
   }
 }
 
@@ -220,7 +228,7 @@ function applyFrame(state: ChatState, frame: ServerFrame, now: string): ChatStat
       // silence (or that failed) is settled too.
       const answeredTurns = new Set(
         frame.messages
-          .filter((m) => m.role === 'assistant' && m.kind !== 'phone_activity' && m.turn_id)
+          .filter((m) => m.role === 'assistant' && !isNote(m) && m.turn_id)
           .map((m) => m.turn_id as string),
       )
       const activeTurns = state.activeTurns.filter((turn) => !answeredTurns.has(turn))
@@ -385,6 +393,31 @@ function applyFrame(state: ChatState, frame: ServerFrame, now: string): ChatStat
         activity: true,
       }
       return { ...state, messages: [...state.messages, item] }
+    }
+
+    case 'trip': {
+      // Whole each time: the same entry, where the trip began.
+      if (state.messages.some((m) => m.id === frame.message_id)) {
+        return {
+          ...state,
+          messages: state.messages.map((m) => (m.id === frame.message_id ? { ...m, text: frame.text, trip: frame.trip } : m)),
+        }
+      }
+      if (state.conversationId && frame.conversation_id !== state.conversationId) return state
+      const item = fromStored({
+        id: frame.message_id,
+        turn_id: null,
+        role: 'assistant',
+        content: frame.text,
+        status: 'completed',
+        source_channel: 'system',
+        created_at: frame.created_at,
+        kind: 'trip',
+        trip: frame.trip,
+      })
+      // An entry this chat hasn't got yet can be about a trip from a while ago (its last line came late).
+      const after = state.messages.findLastIndex((m) => Date.parse(m.at) <= Date.parse(item.at)) + 1
+      return { ...state, messages: [...state.messages.slice(0, after), item, ...state.messages.slice(after)] }
     }
 
     case 'nudge_start': {

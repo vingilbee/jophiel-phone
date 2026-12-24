@@ -73,9 +73,9 @@ internal object Guidance {
 
   // ---- What Maps shows ----
 
-  /** Every update of Maps' notification, distance-only ones too. */
+  /** Every update of Maps' notification, distance-only ones too. How many steps in the same words came right before. */
   @Synchronized
-  fun moved(context: Context, now: Navigation?) {
+  fun moved(context: Context, now: Navigation?): Int {
     val app = context.applicationContext
     shown = now
     if (follow.moved(now, SystemClock.elapsedRealtime())) {
@@ -87,6 +87,7 @@ internal object Guidance {
       }
     }
     sayDue(app)
+    return follow.repeat
   }
 
   // ---- What the backend holds ----
@@ -160,8 +161,10 @@ internal object Guidance {
           distanceM = line.getInt("distance_m"),
           text = line.getString("text"),
           raw = line.toString(),
+          ahead = line.isNull("step"),
         )
       },
+      trip.optInt("step_repeat", 0),
     )
   }
 
