@@ -11,6 +11,7 @@ import android.media.AudioFocusRequest
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
+import android.media.AudioRouting
 import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.media.audiofx.AcousticEchoCanceler
@@ -63,6 +64,9 @@ private const val DEAD_MIC_RETRY_MS = 3_000L
 /** Queue empty, audio still unplayed and the head not moving for this long: pad with silence. */
 private const val STALL_PAD_AFTER_MS = 150L
 
+/** How long Android gets to settle on a mic (a Bluetooth link takes about a second) before it's looked at. */
+private const val MIC_SETTLE_MS = 1_500L
+
 /** A line whose playback head hasn't moved for this long never will (the output went away): end it. */
 private const val LINE_STALL_MS = 2_000L
 
@@ -80,7 +84,8 @@ private const val LINE_STALL_MS = 2_000L
  * is separate from `pause` (the user talking over her), so each ends on its own.
  *
  * JS owns all the logic (VAD, barge-in, segments, jitter cushion); this module only moves audio and
- * reports clocks and levels. Positions are in frames of the current playback track, counted from
+ * reports clocks and levels. Which mic listens is the user's choice (MicChoice) and what Android really uses is
+ * reported. Positions are in frames of the current playback track, counted from
  * when it was created; `stopPlayback` releases the track, so the next reply starts again from 0.
  */
 class JophielAudioModule : Module() {
@@ -135,6 +140,16 @@ class JophielAudioModule : Module() {
   @Volatile private var speechReset = false
 
   private var lastMicRestart = 0L
+
+  /** Which mic was asked for, and what Android made of it. */
+  private val mic = MicChoice()
+
+  /** The mic really in use, as last reported to JS. */
+  private var input = "none"
+  private var inputRefused = false
+
+  private val routingListener = AudioRouting.OnRoutingChangedListener { lookAtMicSoon() }
+  private val micLook = Runnable { lookAtMic() }
 
   // ---- Playback ----
 
@@ -204,6 +219,7 @@ class JophielAudioModule : Module() {
       "onLineEnded",
       "onInterrupted",
       "onRouteChanged",
+      "onInputChanged",
       "onFocusRegained",
       "onTimer",
       "onCallAction",
@@ -358,6 +374,16 @@ class JophielAudioModule : Module() {
       return@Function lock.withLock { route }
     }
 
+    /** Which mic calls listen with: "auto", "phone" or "headset" (see MicChoice). Also during a call. */
+    Function("setMicrophone") { choice: String ->
+      lock.withLock { if (mic.choose(choice)) applyRouteLocked() }
+    }
+
+    /** The mic really in use ("none" without one). */
+    Function("input") {
+      return@Function lock.withLock { recorder?.routedDevice?.let { MicChoice.name(it.type) } ?: input }
+    }
+
     /** Stop capture and playback and give the audio mode and focus back. */
     Function("endSession") {
       stopCaptureInternal()
@@ -481,6 +507,8 @@ class JophielAudioModule : Module() {
     focusRequest = null
     focusLost = false
     setRouteLocked("none")
+    mic.callEnded()
+    setInputLocked("none")
   }
 
   /**
@@ -525,15 +553,8 @@ class JophielAudioModule : Module() {
     val manager = audioManager
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
       val devices = manager.availableCommunicationDevices
-      val preference = listOf(
-        AudioDeviceInfo.TYPE_WIRED_HEADSET,
-        AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
-        AudioDeviceInfo.TYPE_USB_HEADSET,
-        AudioDeviceInfo.TYPE_BLE_HEADSET,
-        AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
-        AudioDeviceInfo.TYPE_BUILTIN_SPEAKER,
-      )
-      val chosen = preference.firstNotNullOfOrNull { type -> devices.firstOrNull { it.type == type } }
+      val type = mic.output(devices.map { it.type })
+      val chosen = devices.firstOrNull { it.type == type }
       if (chosen != null) {
         if (manager.communicationDevice?.id != chosen.id && !manager.setCommunicationDevice(chosen)) {
           Log.w(TAG, "setCommunicationDevice(${chosen.type}) refused")
@@ -543,13 +564,11 @@ class JophielAudioModule : Module() {
         setRouteLocked(routeName(manager.communicationDevice?.type ?: AudioDeviceInfo.TYPE_BUILTIN_EARPIECE))
       }
     } else {
-      val outputs = manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-      val wired = outputs.any {
-        it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
-          it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
-          it.type == AudioDeviceInfo.TYPE_USB_HEADSET
-      }
-      val bluetooth = outputs.any { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO }
+      val type = mic.output(manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).map { it.type })
+      val wired = type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+        type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+        type == AudioDeviceInfo.TYPE_USB_HEADSET
+      val bluetooth = type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
       @Suppress("DEPRECATION")
       when {
         wired -> {
@@ -576,6 +595,42 @@ class JophielAudioModule : Module() {
         }
       }
     }
+    recorder?.let { askForMicLocked(it) }
+  }
+
+  /** Called with the lock held. Ask Android for the chosen mic; whether it agrees is looked at after. */
+  private fun askForMicLocked(record: AudioRecord) {
+    val devices = audioManager.getDevices(AudioManager.GET_DEVICES_INPUTS)
+    val type = mic.input(devices.map { it.type })
+    val wanted = if (type == null) null else devices.firstOrNull { it.type == type }
+    if (record.preferredDevice?.id != wanted?.id && !record.setPreferredDevice(wanted)) {
+      Log.w(TAG, "setPreferredDevice(${wanted?.type}) refused")
+    }
+    lookAtMicSoon()
+  }
+
+  private fun lookAtMicSoon() {
+    mainHandler.removeCallbacks(micLook)
+    mainHandler.postDelayed(micLook, MIC_SETTLE_MS)
+  }
+
+  /** Which mic is really in use: report it, and if it isn't the one asked for, use the loudspeaker. */
+  private fun lookAtMic() {
+    lock.withLock {
+      val inUse = recorder?.routedDevice ?: return
+      if (mic.settled(inUse.type)) {
+        Log.w(TAG, "mic: asked for the phone's, Android uses ${MicChoice.name(inUse.type)}: her voice to the speaker")
+        applyRouteLocked()
+      }
+      setInputLocked(MicChoice.name(inUse.type))
+    }
+  }
+
+  private fun setInputLocked(next: String) {
+    if (input == next && inputRefused == mic.refused) return
+    input = next
+    inputRefused = mic.refused
+    emit("onInputChanged", Bundle().apply { putString("input", next); putBoolean("refused", inputRefused) })
   }
 
   private fun routeName(type: Int): String = when (type) {
@@ -622,6 +677,8 @@ class JophielAudioModule : Module() {
         throw CodedException("ERR_MIC_START", "Could not start the microphone.", null)
       }
       attachEffects(record.audioSessionId)
+      askForMicLocked(record)
+      record.addOnRoutingChangedListener(routingListener, mainHandler)
       try {
         record.startRecording()
       } catch (e: IllegalStateException) {
@@ -793,6 +850,8 @@ class JophielAudioModule : Module() {
       val record = recorder ?: return
       captureGeneration++
       recorder = null
+      mainHandler.removeCallbacks(micLook)
+      record.removeOnRoutingChangedListener(routingListener)
       try {
         record.stop()
       } catch (e: IllegalStateException) {

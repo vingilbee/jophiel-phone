@@ -1,10 +1,10 @@
-import JophielAudio, { type AudioRoute, type CallAction } from '../../modules/jophiel-audio'
+import JophielAudio, { type AudioInput, type AudioRoute, type CallAction, type MicChoice } from '../../modules/jophiel-audio'
 import { startNativeCapture, type CaptureFrame, type MicCapture } from './capture'
 import { createLinePlayer, type LinePlayer } from './lines'
 import { createPcmPlayer, type PcmPlayer } from './player'
 import { clearTimeout, setTimeout } from './timers'
 
-export type { AudioRoute }
+export type { AudioInput, AudioRoute, MicChoice }
 
 /** The native module is in this build (a build made before phase 4 doesn't have it). */
 export const audioAvailable = JophielAudio !== null
@@ -76,6 +76,22 @@ export function onRouteChanged(listener: (route: AudioRoute) => void) {
 
 export function currentRoute(): AudioRoute {
   return JophielAudio ? JophielAudio.route() : 'none'
+}
+
+/** This build can choose the mic. */
+export const micChoiceAvailable = typeof JophielAudio?.setMicrophone === 'function'
+
+/** Which mic calls listen with; what Android then really uses comes as `onInputChanged`. */
+export function setMicrophone(choice: MicChoice) {
+  JophielAudio?.setMicrophone?.(choice)
+}
+
+export function currentInput(): AudioInput {
+  return JophielAudio?.input?.() ?? 'none'
+}
+
+export function onInputChanged(listener: (input: AudioInput, refused: boolean) => void) {
+  return JophielAudio ? JophielAudio.addListener('onInputChanged', (event) => listener(event.input, event.refused)) : noSubscription
 }
 
 export type { CallAction }

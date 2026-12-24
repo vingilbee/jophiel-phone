@@ -83,6 +83,7 @@ class GuidanceLogicTest {
   @Test
   fun herLateLineDoesNotRepeatWhatMapsAlreadySaid() {
     val follow = at(left, 14.0, trip(line("maps", source = "maps")))
+    clock += GuideFollow.HOLD_MS
     assertEquals("maps", follow.due()?.id)
     follow.load(trip(line("hers"), revision = 2))
     assertNull(follow.due())
@@ -181,6 +182,74 @@ class GuidanceLogicTest {
     clock += 60_000
     follow.moved(left, 9.0)
     assertEquals("again", follow.due()?.id)
+  }
+
+  // ---- Maps' own words wait until its step has stayed ----
+
+  /** What is given while Maps shows these steps in turn, `every` ms each, with the timer as [Guidance] runs it. */
+  private fun GuideFollow.playing(steps: List<Pair<String, Double?>>, every: Long): List<String> {
+    val given = mutableListOf<String>()
+    fun ask() { while (true) given += (due() ?: break).id }
+    for ((step, metres) in steps) {
+      moved(step, metres)
+      ask()
+      val until = clock + every
+      while (true) {
+        val next = lookIn(clock) ?: break
+        if (clock + next >= until) break
+        clock += next
+        ask()
+      }
+      clock = until
+    }
+    return given
+  }
+
+  @Test
+  fun mapsGoingBackAndForth_saysNothing_untilOneStays() {
+    val follow = GuideFollow()
+    follow.load(trip(line("a", source = "maps"), line("b", step = right, source = "maps")))
+    // A reroute: two steps, 0.5 s each for 20 s, every one "0 m" away.
+    val flips = (0 until 40).map { (if (it % 2 == 0) left else right) to 0.0 }
+    assertEquals(emptyList<String>(), follow.playing(flips, 500))
+    // The last one stays. No new word from Maps: the timer alone gives it, once, on time.
+    val stayed = clock - 500
+    assertEquals(listOf("b"), follow.playing(listOf(right to 0.0), 1_600))
+    assertTrue(clock - stayed <= GuideFollow.HOLD_MS + 100)
+    assertEquals(emptyList<String>(), follow.playing(listOf(right to 0.0), 30_000))
+  }
+
+  @Test
+  fun threeStepsInTurnSayNothingEither() {
+    val follow = GuideFollow()
+    val words = listOf(left, right, "Example Rd")
+    follow.load(trip(*words.map { line(it, step = it, source = "maps") }.toTypedArray()))
+    assertEquals(emptyList<String>(), follow.playing((0 until 40).map { words[it % 3] to 0.0 }, 500))
+  }
+
+  @Test
+  fun aRealShortStepIsSaidOnceItStayed_andANormalTurnIsNotLate() {
+    val short = GuideFollow()
+    short.load(trip(line("maps", source = "maps")))
+    assertEquals(listOf("maps"), short.playing(listOf(left to 8.0), 2_500))
+    val normal = at(left, 120.0, trip(line("maps", source = "maps")))
+    clock += 60_000
+    normal.moved(left, 15.0)
+    assertEquals("maps", normal.due()?.id)
+    // Maps' notification blinking on one step isn't another step: no second wait.
+    val blinked = at(left, 120.0, trip(line("maps", source = "maps")))
+    clock += 60_000
+    blinked.moved(null, null)
+    clock += 500
+    blinked.moved(left, 15.0)
+    assertEquals("maps", blinked.due()?.id)
+  }
+
+  @Test
+  fun herOwnLineDoesNotWait() {
+    val follow = at(left, 0.0, trip(line("maps", source = "maps"), line("hers")))
+    assertEquals("hers", follow.due()?.id)
+    assertNull(follow.lookIn(clock))
   }
 
   // ---- The same words twice in a row ----

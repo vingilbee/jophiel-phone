@@ -103,8 +103,10 @@ export default function ChatScreen() {
     [voice.live, session, chat],
   )
   const onStop = useCallback(() => {
-    if (voice.live && voice.busy) session.interrupt()
-    else chat.stop()
+    const speaking = voice.live && voice.busy
+    if (speaking) session.interrupt()
+    // Muted, the interrupt only quiets her: a reply to something typed is stopped as a chat reply.
+    if (!speaking || session.muted) chat.stop()
   }, [voice.live, voice.busy, session, chat])
 
   const onNotice = useCallback((text: string, settings?: boolean) => (settings ? setMicSnack : setSnack)(text), [])

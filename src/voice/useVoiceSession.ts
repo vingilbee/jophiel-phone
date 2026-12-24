@@ -18,32 +18,38 @@
  *    call pauses voice and it listens again by itself afterwards, swiping the app away ends it.
  *  - Live guidance (marked "Phone, lines:"): lines said at their moment (./lines), over whatever the
  *    call is doing. They change no state here; only the mic is told her voice is in the room.
+ *  - Audio is sent only from when you start talking (./micGate), not the wait before it (marked "Phone, gate:").
+ *  - What the mic measured goes with each clip, numbers only (./micMeter); which mic listens is a setting.
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { AppState } from 'react-native'
-import type { BargeAction, VoiceLatencyReport, VoiceState } from '@/chat/frames'
+import type { BargeAction, MicReport, VoiceLatencyReport, VoiceState } from '@/chat/frames'
 import type { VoiceTurnResult } from '@/chat/voice'
 import {
   audioAvailable,
   createLines,
   createPlayer,
+  currentInput,
   currentRoute,
   onAudioInterrupted,
   onCallEnded,
   onFocusRegained,
+  onInputChanged,
   onRouteChanged,
   showCallEndedNotification,
   startCapture,
+  type AudioInput,
   type AudioRoute,
 } from './audio'
 import { CAPTURE_SAMPLE_RATE, type MicCapture } from './capture'
 import type { Floor, LinePlayer, SpokenLine } from './lines'
 import { createMicGate } from './micGate'
+import { createMicMeter } from './micMeter'
 import { createPcmRingBuffer, type PcmRingBuffer } from './pcmRingBuffer'
 import type { PcmPlayer } from './player'
 import { clearTimeout, setTimeout, type TimerHandle } from './timers'
 import { frameSpeech, getTuning, subscribeTuning, vadConfigFrom } from './tuning'
-import { createVad, speechOnsetPosition, type VadConfig } from './vad'
+import { createVad, listeningStart, speechOnsetPosition, type VadConfig } from './vad'
 
 export type { VoiceState }
 
@@ -59,12 +65,18 @@ export type { VoiceState }
 // How long 'thinking' may last with no reply and no audio before giving up.
 const NO_ANSWER_TIMEOUT_MS = 60_000
 /**
- * Mic audio kept locally while not streaming, for barge-in pre-roll. Covers the barge-in
- * confirmation delay plus padding with room to spare.
+ * Mic audio kept locally while not streaming, for the pre-roll. Covers how long the VAD can take to confirm
+ * speech plus the lead-in with room to spare: a halting first word (short sounds with gaps) can take a second.
  */
-const PREROLL_RING_MS = 800
+const PREROLL_RING_MS = 3000
 /** Lead-in before the estimated onset, so a soft first consonant survives. */
 const PREROLL_PADDING_MS = 150
+/**
+ * The same while listening, where nothing of hers is sounding. Measured 2026-12-23 with the speech model on
+ * synthetic voices in street-like noise: up to 0.6 s late with the noise as loud as the voice, 1.2 s with
+ * it 5 dB louder, and the transcriber still understands the former.
+ */
+const LISTENING_LEAD_MS = 1500
 /**
  * While the reply is held, this much quiet ends the utterance (vs 800ms normally): an "I see"
  * should get her talking again quickly.
@@ -83,6 +95,10 @@ const HOLD_COMMIT_SPEECH_MS = 1000
 const HOLD_DECISION_TIMEOUT_MS = 8000
 /** Cut off for an urgent message that then doesn't come: listen again after this. */
 const YIELD_LISTEN_AGAIN_MS = 6000
+/** How long "Didn't catch that" shows. */
+const MISSED_MS = 4000
+/** A mic open this long with no clip to show for it is worth its numbers. */
+const NO_CLIP_REPORT_MS = 3000
 /** The safety net for a reply with no audio at all. */
 const AUDIO_GRACE_MS = 4000
 
@@ -105,8 +121,14 @@ export interface VoiceSession {
   reconnecting: boolean
   /** Phone: where her voice comes out (loudspeaker unless headphones are connected). */
   route: AudioRoute
+  /** Phone: the mic Android really uses in this call (see Settings → Voice → Microphone on calls). */
+  input: AudioInput
+  /** Phone: you chose this phone's mic and Android wouldn't use it beside the headphones, so her voice is on the speaker. */
+  inputRefused: boolean
   /** Phone, phase 5: a phone call (or another app) has the audio; it listens again once it's back. */
   pausedForCall: boolean
+  /** Phone: what was just recorded had no understandable words in it. True for a moment; on screen only. */
+  missed: boolean
   error: string | null
   clearError: () => void
   /** Turn voice mode on (needs the mic permission). */
@@ -163,13 +185,17 @@ interface Options {
   connected: boolean
   /** Phone, phase 5: leaving the app keeps the call going (Settings → Voice). Read when you leave. */
   keepInBackground: boolean
+  /** Phone: which mic was asked for; goes with the numbers. */
+  micChoice: MicReport['choice']
   /** A reply was cut off after the user heard `heardChars` of its text. */
   onHeard?: (turnId: string, heardChars: number) => void
   socket: {
     startVoice: (conversationId: string | null, sampleRate: number) => boolean
     sendAudio: (pcm: Int16Array) => void
-    endVoice: (conversationId: string | null) => Promise<VoiceTurnResult>
-    cancelVoice: () => void
+    endVoice: (conversationId: string | null, mic?: MicReport) => Promise<VoiceTurnResult>
+    cancelVoice: (mic?: MicReport) => void
+    /** She's cut off: the rest of the audio coming in now isn't played, whichever turn it's from. */
+    silenceAudio: () => void
     /** Phone: stop following the reply without cancelling it (see `leave`). */
     leave: () => void
     /**
@@ -180,7 +206,7 @@ interface Options {
     /** Spoken barge-in: open an utterance over the reply without cancelling it. */
     holdVoice: (conversationId: string | null, sampleRate: number) => boolean
     commitHold: () => void
-    endHold: () => boolean
+    endHold: (mic?: MicReport) => boolean
     resumeHold: () => void
     stopHold: () => void
     adoptHold: (conversationId: string | null) => Promise<VoiceTurnResult>
@@ -207,7 +233,11 @@ export function useVoiceSession(opts: Options): VoiceSession {
   const [muted, updateMuted] = useState(false)
   const [reconnecting, updateReconnecting] = useState(false)
   const [route, setRoute] = useState<AudioRoute>('none')
+  const [input, setInput] = useState<AudioInput>('none')
+  const [inputRefused, setInputRefused] = useState(false)
   const [pausedForCall, updatePausedForCall] = useState(false)
+  const [missed, setMissed] = useState(false)
+  const missedTimerRef = useRef<Timer | null>(null)
   const mutedRef = useRef(false)
   const enablingRef = useRef(false)
   const reconnectingRef = useRef(false)
@@ -220,9 +250,13 @@ export function useVoiceSession(opts: Options): VoiceSession {
   // tuning changes made during a call reach it without a restart.
   const vadConfigRef = useRef<VadConfig>(vadConfigFrom(getTuning()))
   const ringRef = useRef<PcmRingBuffer | null>(null)
-  // Phone, lines: the line player, and what of the mic is sent while one plays.
+  // Phone, lines: the line player.
   const linesRef = useRef<LinePlayer | null>(null)
+  // Phone, gate: what of the mic is sent; and what it measured, for the server's record.
   const micGateRef = useRef(createMicGate())
+  const micMeterRef = useRef(createMicMeter())
+  // Where in the ring her last line ended, for this utterance (0 = none sounded).
+  const quietFromRef = useRef(0)
   const timerRef = useRef<Timer | null>(null)
   const micLevelRef = useRef(0)
   const vadDebugRef = useRef({ peak: 0, lastLog: 0 })
@@ -366,11 +400,40 @@ export function useVoiceSession(opts: Options): VoiceSession {
     if (!speechInProgress) vadRef.current?.reset()
     speechDetectedRef.current = speechInProgress
     micGateRef.current.reset()
+    quietFromRef.current = 0
+    micMeterRef.current.reset()
     setPhase('listening')
     clearTimer()
   }, [clearTimer, setPhase])
 
-  /** Open an utterance and start streaming mic audio to the server. */
+  /** Phone: the numbers for the utterance that's open: which mic, how loud, how much of it was speech. */
+  const micReport = useCallback((): MicReport => {
+    const device = currentInput()
+    return {
+      ...(device === 'none' ? {} : { device }),
+      route: routeRef.current,
+      choice: optsRef.current.micChoice,
+      ...micMeterRef.current.report(),
+    }
+  }, [])
+
+  /** Phone: the same for a mic that was open a while and is closed with no clip; undefined if it wasn't. */
+  const noClipReport = useCallback(
+    () =>
+      stateRef.current === 'listening' && !holdRef.current && micMeterRef.current.listenedMs >= NO_CLIP_REPORT_MS
+        ? micReport()
+        : undefined,
+    [micReport],
+  )
+
+  /** Phone: "Didn't catch that", for a moment. */
+  const showMissed = useCallback((next: boolean) => {
+    clearTimeout(missedTimerRef.current)
+    missedTimerRef.current = next ? setTimeout(() => setMissed(false), MISSED_MS) : null
+    setMissed(next)
+  }, [])
+
+  /** Open an utterance; its audio goes to the server from when you start talking. */
   const beginUtterance = useCallback(() => {
     if (mutedRef.current) {
       setPhase('idle')
@@ -470,6 +533,7 @@ export function useVoiceSession(opts: Options): VoiceSession {
       // coming, so don't sit out the 4s grace window.
       if (!result.reply.trim() && !audioArrivedRef.current) {
         reportLatency('no_audio')
+        if (result.noWords) showMissed(true)
         if (stateRef.current === 'thinking') beginUtterance()
         return
       }
@@ -498,13 +562,14 @@ export function useVoiceSession(opts: Options): VoiceSession {
         }
       }, AUDIO_GRACE_MS)
     }
-  }, [beginUtterance, clearAudioGraceTimer, clearTimer, enterListening, reportLatency, setPhase])
+  }, [beginUtterance, clearAudioGraceTimer, clearTimer, enterListening, reportLatency, setPhase, showMissed])
 
   /** Close the utterance, run the turn, then re-arm for a follow-up. */
   const finishUtterance = useCallback(() => {
     const { conversationId, socket } = optsRef.current
-    return awaitReply(() => socket.endVoice(conversationId))
-  }, [awaitReply])
+    const mic = micReport()
+    return awaitReply(() => socket.endVoice(conversationId, mic))
+  }, [awaitReply, micReport])
 
   /** Report how much of the reply was heard (before the player forgets what was scheduled). */
   const reportHeardNow = useCallback(() => {
@@ -525,6 +590,9 @@ export function useVoiceSession(opts: Options): VoiceSession {
     clearAudioGraceTimer()
     // Before stop(), which forgets what was scheduled.
     reportHeardNow()
+    // Phone: a typed message's reply isn't the voice turn that gets fenced; without this its next chunk
+    // would play on, and the call wait on "speaking" for an end that never comes.
+    optsRef.current.socket.silenceAudio()
     playerRef.current?.stop()
   }, [clearAudioGraceTimer, reportHeardNow, reportLatency])
 
@@ -600,6 +668,7 @@ export function useVoiceSession(opts: Options): VoiceSession {
       }
       // Keep the VAD's speech state: the utterance is already under way.
       enterListening(true)
+      micMeterRef.current.began(speechMs)
       vadRef.current?.setHangoverMs(HOLD_HANGOVER_MS)
     },
     [clearAudioGraceTimer, enterListening],
@@ -659,14 +728,14 @@ export function useVoiceSession(opts: Options): VoiceSession {
   const endHold = useCallback(() => {
     const hold = holdRef.current
     if (hold?.stage !== 'listening') return
-    if (!optsRef.current.socket.endHold()) {
+    if (!optsRef.current.socket.endHold(micReport())) {
       resolveHold('resume')
       return
     }
     hold.stage = 'deciding'
     vadRef.current?.setHangoverMs(getTuning().hangoverMs)
     hold.timer = setTimeout(() => resolveHold('resume'), HOLD_DECISION_TIMEOUT_MS)
-  }, [resolveHold])
+  }, [micReport, resolveHold])
 
   /** The stop button: commits a hold, or cuts the reply off outright. */
   const interrupt = useCallback(() => {
@@ -689,13 +758,14 @@ export function useVoiceSession(opts: Options): VoiceSession {
       // Into the ring before the VAD: a barge-in confirmed by this very frame snapshots the ring
       // synchronously and must find the frame in it.
       ringRef.current?.push(pcm)
-      // Phone, lines: asked before the VAD, which may confirm speech on this very frame and send it
+      // Phone, gate: asked before the VAD, which may confirm speech on this very frame and send it
       // as pre-roll (see handleVad).
       const line = linesRef.current?.playing ?? null
+      if (line !== null) quietFromRef.current = ringRef.current?.endSamplePosition ?? 0
       const talking = phase === 'listening' && speechDetectedRef.current
       const mayStream =
         phase !== 'listening' ||
-        micGateRef.current.passes((ringRef.current?.endSamplePosition ?? 0) - pcm.length, line !== null, talking)
+        micGateRef.current.passes((ringRef.current?.endSamplePosition ?? 0) - pcm.length, talking)
       // Phone, echo fallback 2: while she plays, a frame no louder than her own output doesn't
       // count as speech (it's fed to the VAD as quiet, just under its threshold).
       let vadRms = rms
@@ -710,7 +780,19 @@ export function useVoiceSession(opts: Options): VoiceSession {
           if (vadSpeech !== undefined) vadSpeech = 0
         }
       }
+      const wasTalking = vadRef.current?.speaking ?? false
       vadRef.current?.push(vadRms, pcm.length, vadSpeech)
+      if (phase === 'listening' && stateRef.current === 'listening' && vadRef.current) {
+        const { speaking, speechMs, quietMs } = vadRef.current.stats
+        micMeterRef.current.push({
+          ms: (pcm.length / CAPTURE_SAMPLE_RATE) * 1000,
+          rms,
+          speech: vadSpeech ?? null,
+          // The frame that confirmed speech is in `began`'s time already.
+          talking: wasTalking && speaking && quietMs === 0,
+          unsure: speaking || speechMs > 0,
+        })
+      }
 
       // `phase` was read before the VAD ran. If this frame triggered a barge-in, the state is now
       // 'listening' but the frame went out as pre-roll — checking the stale phase is what keeps it
@@ -778,12 +860,18 @@ export function useVoiceSession(opts: Options): VoiceSession {
         }
         if (phase === 'listening') {
           speechDetectedRef.current = true
-          // Phone, lines: the mic was held back while a line played; send from where you began.
+          micMeterRef.current.began(ms)
+          showMissed(false)
+          // Phone, gate: nothing went out yet; send from where you began.
           const unsentFrom = micGateRef.current.open()
           const ring = ringRef.current
           if (unsentFrom !== null && ring) {
-            const onset = speechOnsetPosition(ring.endSamplePosition, ms, CAPTURE_SAMPLE_RATE, PREROLL_PADDING_MS)
-            const preRoll = ring.snapshotFrom(Math.max(onset, unsentFrom))
+            const preRoll = ring.snapshotFrom(listeningStart(
+              { endPosition: ring.endSamplePosition, speechMs: ms, sampleRate: CAPTURE_SAMPLE_RATE },
+              { leadMs: LISTENING_LEAD_MS, paddingMs: PREROLL_PADDING_MS },
+              quietFromRef.current,
+              unsentFrom,
+            ))
             if (preRoll.length) optsRef.current.socket.sendAudio(preRoll)
           }
         }
@@ -803,7 +891,7 @@ export function useVoiceSession(opts: Options): VoiceSession {
         void finishUtterance()
       }
     },
-    [armQuietTimer, endHold, finishUtterance, startHold],
+    [armQuietTimer, endHold, finishUtterance, showMissed, startHold],
   )
 
   /** Phone, lines: who's talking right now. */
@@ -839,6 +927,7 @@ export function useVoiceSession(opts: Options): VoiceSession {
       captureRef.current = capture
       routeRef.current = currentRoute()
       setRoute(routeRef.current)
+      setInput(currentInput())
       setPhase('idle')
       beginUtterance()
       // Phone, phase 5: live only after you'd left (the mic opened late), so the leaving handler
@@ -888,19 +977,22 @@ export function useVoiceSession(opts: Options): VoiceSession {
     updateMuted(false)
     setReconnecting(false)
     setPausedForCall(false)
+    showMissed(false)
+    setInput('none')
     clearQuietTimer()
     clearOfflineTimer()
     setPhase('off')
-  }, [clearOfflineTimer, clearQuietTimer, setPausedForCall, setPhase, setReconnecting])
+  }, [clearOfflineTimer, clearQuietTimer, setPausedForCall, setPhase, setReconnecting, showMissed])
 
   const disable = useCallback(() => {
+    const mic = noClipReport()
     clearHold()
     epochRef.current += 1
     clearTimer()
     clearAudioGraceTimer()
-    optsRef.current.socket.cancelVoice()
+    optsRef.current.socket.cancelVoice(mic)
     tearDown()
-  }, [clearAudioGraceTimer, clearHold, clearTimer, tearDown])
+  }, [clearAudioGraceTimer, clearHold, clearTimer, noClipReport, tearDown])
 
   /**
    * Phone: leaving the app (or losing the audio to a call) ends voice, but not her reply. Its audio
@@ -950,12 +1042,12 @@ export function useVoiceSession(opts: Options): VoiceSession {
       return
     }
     if (!speechDetectedRef.current) {
-      optsRef.current.socket.cancelVoice()
+      optsRef.current.socket.cancelVoice(noClipReport())
       setPhase('idle')
       return
     }
     void finishUtterance()
-  }, [endHold, finishUtterance, setPhase])
+  }, [endHold, finishUtterance, noClipReport, setPhase])
 
   const setMuted = useCallback((next: boolean) => {
     if (stateRef.current === 'off') return
@@ -1029,18 +1121,20 @@ export function useVoiceSession(opts: Options): VoiceSession {
 
   const pauseForText = useCallback(() => {
     if (stateRef.current === 'off') return
+    const mic = noClipReport()
     mutedRef.current = true
     updateMuted(true)
     captureRef.current?.setMuted(true)
+    showMissed(false)
     clearHold()
     clearTimer()
     abandonReply()
-    optsRef.current.socket.cancelVoice()
+    optsRef.current.socket.cancelVoice(mic)
     vadRef.current?.reset()
     ringRef.current?.clear()
     micLevelRef.current = 0
     setPhase('idle')
-  }, [abandonReply, clearHold, clearTimer, setPhase])
+  }, [abandonReply, clearHold, clearTimer, noClipReport, setPhase, showMissed])
 
   /**
    * Normalised for display, not analysis: the square root spreads out the bottom of the range,
@@ -1091,7 +1185,7 @@ export function useVoiceSession(opts: Options): VoiceSession {
     if (phase === 'listening') {
       if (speechDetectedRef.current || vadRef.current?.speaking) return
       clearTimer()
-      optsRef.current.socket.cancelVoice()
+      optsRef.current.socket.cancelVoice(noClipReport())
     } else if (phase !== 'idle') {
       return // replying already: this audio isn't for now
     }
@@ -1101,7 +1195,7 @@ export function useVoiceSession(opts: Options): VoiceSession {
     playbackDoneRef.current = false
     replyDoneRef.current = true
     setPhase('speaking')
-  }, [clearTimer, setPhase])
+  }, [clearTimer, noClipReport, setPhase])
 
   const handleAudio = useCallback(
     (pcm: Int16Array, sampleRate: number) => {
@@ -1223,7 +1317,12 @@ export function useVoiceSession(opts: Options): VoiceSession {
       routeRef.current = next
       setRoute(next)
     })
+    const input = onInputChanged((next, refused) => {
+      setInput(next)
+      setInputRefused(refused)
+    })
     return () => {
+      input.remove()
       interrupted.remove()
       regained.remove()
       swiped.remove()
@@ -1240,7 +1339,10 @@ export function useVoiceSession(opts: Options): VoiceSession {
     wakeWordAvailable: false,
     reconnecting,
     route,
+    input,
+    inputRefused,
     pausedForCall,
+    missed,
     error,
     clearError,
     enable,

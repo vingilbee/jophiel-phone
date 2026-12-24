@@ -65,11 +65,21 @@ An older build still runs; the call button just stays hidden (no audio module).
 - **Lines during a call** (live guidance, the audio half): `session.sayLine` plays a line fetched
   ahead (`src/voice/lines.ts`) on its own native track. A `now` line cuts in: her reply is held and
   goes on from the same word, and what you're saying keeps being recorded. A `soon` line waits for a
-  pause and is dropped if `stillWanted` says no. While a line plays and you aren't talking, the mic
-  sends nothing (`src/voice/micGate.ts`), so she never hears herself as you. `onOutcome` says whether
+  pause and is dropped if `stillWanted` says no. `onOutcome` says whether
   it played, how much was heard and who it cut in on. `cutIn` is her wording for when it cuts in. The
   Developer screen's **Lines during a call** plays a stand-in line, 8 s after you press. Needs a build
   with this module.
+- **What is sent:** nothing until you talk (`src/voice/micGate.ts`), then from 1.5 s before the speech model's
+  onset: in noise as loud as you it's sure only a word or two late. 150 ms when you talk over her or right after
+  one of her lines, so she never hears herself as you.
+- **Microphone on calls** (Settings → Voice): Automatic, This phone or Headset (`MicChoice.kt`). "This phone" keeps
+  her voice in the headphones; if Android goes on using the headset's mic, her voice moves to the speaker. The call
+  view shows what's really in use.
+- **What the mic heard** goes with each clip as numbers (`src/voice/micMeter.ts`): the mic in use, loudness, noise,
+  speech probability; also when a mic open 3 s or more is closed with no clip. In the backend's `var/stt.jsonl`.
+- **Typing during a call** mutes the mic until you unmute it. The reply is spoken, also when you've unmuted
+  meanwhile and aren't talking. Stop names the reply it's about.
+- A clip with no words in it shows "Didn't catch that" for 4 s, on screen only.
 
 ## Live guidance
 
@@ -81,6 +91,8 @@ She guides a Google Maps trip with lines written ahead; the phone says each at i
   reads the trip on a `guidance` frame or push, at each new step and 3 s after, and every 20 s.
 - **How far**: Maps' own distance. For the last stretch (about 35 to 50 m on foot) Maps shows none: then the last
   one less the metres walked since, by its progress bar's count, else at walking pace.
+- **Maps' own words** are given only for a step that has been on show 2 s without a break: during a reroute Maps
+  flips between steps. Her own lines don't wait.
 - **On a call** (muted too) `src/guidance` fetches the audio ahead and says the line. **With no call**,
   or if JS doesn't answer in 1.5 s, it's a notification with a buzz (channel "Directions").
 - **Which step**: Maps' words, and for two steps in a row in the same words the distance: suddenly further than
@@ -121,7 +133,7 @@ off (it stripped WorkManager's constructor and crashed the app on launch).
 | `bun start` | Metro for the dev build |
 | `bun run typecheck` | `tsc --noEmit` |
 | `bun run lint` | oxlint |
-| `bun test src` | unit tests (store/merge, queue, ticks, backoff, markdown, notification grouping, voice frames/fencing, VAD, player, lines, mic gate, guidance) |
+| `bun test src` | unit tests (store/merge, queue, ticks, backoff, markdown, notification grouping, voice frames/fencing, VAD, player, lines, mic gate, the call itself, guidance) |
 | `bun run gen:api` | regenerate `src/api/types.gen.ts` from the backend's `/openapi.json` |
 
 ## Layout

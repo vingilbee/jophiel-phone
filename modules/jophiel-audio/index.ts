@@ -8,6 +8,12 @@ import { NativeModule, requireOptionalNativeModule } from 'expo'
 
 export type AudioRoute = 'speaker' | 'headphones' | 'bluetooth' | 'earpiece' | 'none'
 
+/** The mic in use: 'phone' its own, 'bluetooth' / 'bluetooth_le' / 'wired' / 'usb' the headset's, else 'type_<n>'. */
+export type AudioInput = 'none' | 'phone' | 'bluetooth' | 'bluetooth_le' | 'wired' | 'usb' | (string & {})
+
+/** Which mic a call listens with (Settings → Voice). */
+export type MicChoice = 'auto' | 'phone' | 'headset'
+
 export type JophielAudioEvents = {
   /**
    * One 20 ms mic frame: 16 kHz mono 16-bit PCM (little endian, base64), its RMS (0–1) and, once the
@@ -22,6 +28,11 @@ export type JophielAudioEvents = {
   onInterrupted: (event: { reason: 'focus_lost' | 'mic_lost' }) => void
   /** Output moved (headphones plugged in or out). */
   onRouteChanged: (event: { route: AudioRoute }) => void
+  /**
+   * The mic Android settled on. `refused`: the phone's own was asked for and Android kept the headset's, so her
+   * voice moved to the loudspeaker, which goes with the phone's mic.
+   */
+  onInputChanged: (event: { input: AudioInput; refused: boolean }) => void
   /** Phase 5: the audio came back after `focus_lost` (the phone call ended); the mic is open again. */
   onFocusRegained: () => void
   /** Phase 5: a native timer (`setTimer`) fired. */
@@ -70,6 +81,10 @@ declare class JophielAudioModule extends NativeModule<JophielAudioEvents> {
   /** RMS of the line playing right now, 0 with none. */
   lineLevel?(): number
   route(): AudioRoute
+  /** Which mic calls listen with, from now on (also mid-call). Missing in an older build. */
+  setMicrophone?(choice: MicChoice): void
+  /** The mic really in use now. Missing in an older build. */
+  input?(): AudioInput
   /** Stops capture and playback and gives the audio mode and focus back to Android. */
   endSession(): void
   /** Phase 5: fires `onTimer({ id })` once after `ms`, also with the app in the background. */

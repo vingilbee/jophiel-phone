@@ -11,7 +11,7 @@ import { attachNotificationsSocket, detachNotificationsSocket, setNotificationsL
 import { phoneSenses } from '@/senses/native'
 import { ChatConnection } from './connection'
 import type { VoiceState } from './frames'
-import { chatReducer, initialChatState, isReplying, isThinking, visibleItems, type ChatAction, type ChatItem, type ChatState, type QueuedPhoto } from './model'
+import { chatReducer, initialChatState, isReplying, isThinking, runningTurn, visibleItems, type ChatAction, type ChatItem, type ChatState, type QueuedPhoto } from './model'
 import { sweepPhotos, uploadPhoto } from '@/photos/native'
 import { clearQueue, loadQueue, newTurnId, saveQueue } from './queue'
 import { clearTimeout as clearNativeTimeout, setTimeout as setNativeTimeout, type TimerHandle } from '@/voice/timers'
@@ -276,7 +276,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
     })
   }, [dispatch])
 
-  const stop = useCallback(() => connection.stopReply(), [connection])
+  const stop = useCallback(() => connection.stopReply(runningTurn(stateRef.current)), [connection])
   const retryNow = useCallback(() => {
     setDownSince(Date.now())
     connection.retryNow()
@@ -299,6 +299,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
       if (
         previous.speaking === next.speaking &&
         previous.hearingEnabled === next.hearingEnabled &&
+        previous.callLive === next.callLive &&
         previous.voiceState === next.voiceState
       ) {
         return

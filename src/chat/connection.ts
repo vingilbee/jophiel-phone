@@ -147,8 +147,9 @@ export class ChatConnection {
     if (phone) this.source.phoneSent(phone, full)
   }
 
-  stopReply() {
-    this.send({ type: 'stop', conversation_id: this.source.conversationId() })
+  /** `turnId`: the reply you're stopping, so a stop that arrives late can't end a newer one. */
+  stopReply(turnId: string | null) {
+    this.send({ type: 'stop', conversation_id: this.source.conversationId(), ...(turnId ? { turn_id: turnId } : {}) })
   }
 
   /** Put the next waiting message on the wire, if it's time. Call after any queue change. */

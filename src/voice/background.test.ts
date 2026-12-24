@@ -163,3 +163,11 @@ describe('phase 5 settings', () => {
     expect(sanitizeTuning({ backgroundQuietMs: 60_000 }).backgroundQuietMs).toBe(60_000)
   })
 })
+
+describe('microphone on calls', () => {
+  test('automatic by default and for anything unknown; a choice is kept', () => {
+    expect(migrate(null).callMic).toBe('auto')
+    expect(migrate({ callMic: 'phone' }).callMic).toBe('phone')
+    expect(migrate({ callMic: 'studio' }).callMic).toBe('auto')
+  })
+})

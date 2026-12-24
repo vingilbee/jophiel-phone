@@ -11,7 +11,7 @@ import { useSession } from '@/auth/session'
 import { useChat } from '@/chat/ChatProvider'
 import { dayLabel, timeLabel } from '@/chat/format'
 import { AppText } from '@/components/AppText'
-import { IconButton, ListRow, SectionHeader, SwitchRow } from '@/components/Controls'
+import { ChoiceRow, IconButton, ListRow, SectionHeader, SwitchRow } from '@/components/Controls'
 import type { ConnectionPhase } from '@/connection/state'
 import { pushEnabled } from '@/push/config'
 import { SENSE_GROUPS } from '@/senses/groups'
@@ -24,8 +24,9 @@ import {
   openNotificationSettings,
 } from '@/setup/permissions'
 import { usePermissions, type Permissions } from '@/setup/usePermissions'
-import { updateSettings, useSettings } from '@/settings/store'
+import { updateSettings, useSettings, type CallMic } from '@/settings/store'
 import { space, useColors } from '@/theme'
+import { micChoiceAvailable } from '@/voice/audio'
 
 /** Settings → Her actions: one switch per group under the master switch (phase 8). */
 const ACTION_GROUP_TEXT: Record<ActionGroup, { title: string; on: string; off: string }> = {
@@ -43,6 +44,17 @@ const ACTION_GROUP_TEXT: Record<ActionGroup, { title: string; on: string; off: s
     off: 'Off: she can’t see or use your screen.',
   },
 }
+
+/** Settings → Voice → Microphone on calls. */
+const CALL_MIC: { value: CallMic; label: string; text: string }[] = [
+  { value: 'auto', label: 'Automatic', text: 'With headphones on, their microphone. Otherwise this phone’s.' },
+  {
+    value: 'phone',
+    label: 'This phone',
+    text: 'This phone listens and her voice stays in your headphones. If Android doesn’t allow that, her voice moves to the speaker.',
+  },
+  { value: 'headset', label: 'Headset', text: 'The headphones’ microphone. Without one, this phone’s.' },
+]
 
 const PHASE_LABEL: Record<ConnectionPhase, string> = {
   connected: 'Connected',
@@ -122,6 +134,15 @@ export default function Settings() {
           value={settings.keepListeningInBackground}
           onValueChange={(keepListeningInBackground) => updateSettings({ keepListeningInBackground })}
         />
+        {micChoiceAvailable ? (
+          <ChoiceRow
+            title="Microphone on calls"
+            supporting={CALL_MIC.find((mic) => mic.value === settings.callMic)?.text}
+            options={CALL_MIC}
+            value={settings.callMic}
+            onValueChange={(callMic) => updateSettings({ callMic })}
+          />
+        ) : null}
 
         <SectionHeader title="Her senses" />
         <ListRow

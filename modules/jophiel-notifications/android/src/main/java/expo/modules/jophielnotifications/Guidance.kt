@@ -36,8 +36,6 @@ internal object Guidance {
   private const val CLAIM_MS = 1_500L
   private const val POLL_MS = 20_000L
   private const val AGAIN_MS = 3_000L
-  /** Near a turn Maps gives no distance: how often it's worked out instead. */
-  private const val LOOK_MS = 1_000L
   private const val RETRY_MS = 5_000L
   private const val RETRY_MAX_MS = 60_000L
   /** An outcome this old is of no use any more. */
@@ -204,7 +202,9 @@ internal object Guidance {
       handler.postDelayed({ unanswered(app, line) }, CLAIM_MS)
       sink.due(line.raw)
     }
-    if (follow.untold) handler.postAtTime({ look(app) }, lookToken, SystemClock.uptimeMillis() + LOOK_MS)
+    follow.lookIn(SystemClock.elapsedRealtime())?.let { ms ->
+      handler.postAtTime({ look(app) }, lookToken, SystemClock.uptimeMillis() + ms)
+    }
   }
 
   @Synchronized

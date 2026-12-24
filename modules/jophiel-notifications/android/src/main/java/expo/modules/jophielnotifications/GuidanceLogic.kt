@@ -28,6 +28,9 @@ internal data class GuideTrip(val id: String, val revision: Int, val lines: List
  * Two steps in a row can read the same ("Turn left", then "Turn left"). Only the distance tells: the
  * point is suddenly further than the one they were close to, or Maps' count of the trip's metres is
  * past it. That has to hold for [HOLD_MS], as Maps flickers for a second or two.
+ *
+ * While it reroutes Maps can go back and forth between steps twice a second, each "0 m" away. Its own
+ * words are given only for a step on show for [HOLD_MS] without a break; hers keep their timing.
  */
 internal class GuideFollow {
   private class Given(val line: GuideLine, val at: Step, var metres: Double?)
@@ -36,6 +39,8 @@ internal class GuideFollow {
   private class Step(val text: String, val since: Long, val repeat: Int = 0) {
     var soonSaid = false
     var nowSaid = false
+    /** Since when Maps shows it without another in between: `since` is kept when it flickers back. */
+    var onShowSince = since
     /** The last distance Maps gave for it, when it first showed it, and how far along the trip that was. */
     var known: Double? = null
     var knownAt = 0L
@@ -50,12 +55,14 @@ internal class GuideFollow {
     const val FLICKER_MS = 5_000L
     /** A step Maps never gives a distance for is at hand; "Rerouting..." and the like are gone sooner than this. */
     const val HELD_MS = 3_000L
-    /** The next step in the same words has to show for this long. */
+    /** The next step in the same words has to show for this long; so has any step before Maps' own words are said. */
     const val HOLD_MS = 2_000L
     /** As near as this, the step may be behind them at the next update. */
     private const val NEAR_M = 60.0
     /** The point moved this much further: more than Maps' rounding, which was seen to wobble by 15 m. */
     private const val FURTHER_M = 25.0
+    /** With no distance from Maps, how often time alone is looked at. */
+    private const val LOOK_MS = 1_000L
     /** Past the point by this much, by Maps' count, with the same words still there. */
     private const val PAST_M = 15.0
     private const val WALKING_M_PER_S = 1.4
@@ -83,6 +90,20 @@ internal class GuideFollow {
   /** Maps has stopped giving a distance: time alone can make a line due, so look again soon. */
   val untold: Boolean get() = guiding && shown && metres == null && waiting.isNotEmpty()
 
+  /**
+   * In how long [due] should be asked again though Maps says nothing new (null: no need): its distance
+   * is gone, or its words are due as soon as the step has stayed.
+   */
+  fun lookIn(at: Long): Long? {
+    val here = current.takeIf { guiding && shown } ?: return null
+    val left = left(at)
+    val held = at - here.onShowSince >= HOLD_MS
+    if (!held && !here.nowSaid && left != null && waiting.any { it.source == "maps" && isFor(it, here) && left <= it.distanceM }) {
+      return (here.onShowSince + HOLD_MS - at).coerceAtMost(LOOK_MS)
+    }
+    return if (untold) LOOK_MS else null
+  }
+
   /** What Maps shows now. True when that's another step than before (or no trip any more). */
   fun moved(now: Navigation?, at: Long): Boolean {
     val was = current.takeIf { shown }
@@ -94,7 +115,7 @@ internal class GuideFollow {
       val text = same(now.nextStep)
       val back = before?.takeIf { it.first.text == text && at - it.second < FLICKER_MS }?.first
       before = current?.let { it to at }
-      current = back ?: Step(text, at)
+      current = (back ?: Step(text, at)).also { it.onShowSince = at }
     }
     if (now != null) current?.let { here ->
       if (!past(here, now)) {
@@ -168,7 +189,8 @@ internal class GuideFollow {
   fun due(at: Long): GuideLine? {
     val here = current ?: return null
     val left = left(at) ?: return null
-    val ready = waiting.filter { isFor(it, here) && left <= it.distanceM }
+    val held = at - here.onShowSince >= HOLD_MS
+    val ready = waiting.filter { isFor(it, here) && left <= it.distanceM && (held || it.source != "maps") }
       .sortedBy { if (it.source == "her") 0 else 1 }
     val line = ready.firstOrNull { !it.soon && !here.nowSaid }
       ?: ready.firstOrNull { it.soon && !here.soonSaid && !here.nowSaid }

@@ -568,6 +568,12 @@ export function isReplying(state: ChatState): boolean {
   return state.live.some((item) => item.streaming && !item.unprompted)
 }
 
+/** The turn a tap on Stop is about: the reply being written, or else the newest message she's on. */
+export function runningTurn(state: ChatState): string | null {
+  const writing = state.live.filter((item) => item.streaming && !item.unprompted)
+  return writing[writing.length - 1]?.turnId ?? state.activeTurns[state.activeTurns.length - 1] ?? null
+}
+
 /** She picked your message up and nothing has streamed back yet. */
 export function isThinking(state: ChatState): boolean {
   if (state.live.length > 0 || state.activeTurns.length === 0) return false

@@ -92,7 +92,8 @@ export type ServerFrame =
   | { type: 'nudge_end' }
   | { type: 'reply_interrupted'; reason: string }
   | { type: 'state'; awareness: unknown }
-  | { type: 'done'; turn_id?: string; status?: MessageStatus }
+  /** `no_words`: the utterance had nothing understandable in it. */
+  | { type: 'done'; turn_id?: string; status?: MessageStatus; no_words?: boolean }
   | { type: 'stopped'; turn_id?: string; status?: MessageStatus }
   | { type: 'error'; turn_id?: string; detail: string }
   | { type: 'transcript'; turn_id?: string; content: string }
@@ -265,6 +266,27 @@ export interface SenseFrame {
   phone?: PhoneStateReport
 }
 
+/**
+ * What the mic heard while an utterance was open (src/voice/micMeter.ts): numbers only, never audio or
+ * words. Levels are RMS, 0-1. The server writes it beside the clip's transcription record.
+ */
+export interface MicReport {
+  /** The input Android really used, and where her voice comes out. */
+  device?: string
+  route?: string
+  /** Settings → Voice → Microphone on calls. */
+  choice?: 'auto' | 'phone' | 'headset'
+  /** What decided there was speech. */
+  detector?: 'model' | 'loudness'
+  listened_ms?: number
+  speech_ms?: number
+  speech_level?: number
+  noise_level?: number
+  peak_level?: number
+  speech_prob?: number
+  peak_prob?: number
+}
+
 export type VoiceFrame =
   | { type: 'voice_start'; conversation_id: string | null; turn_id: string; sample_rate: number }
   | {
@@ -277,8 +299,8 @@ export type VoiceFrame =
     }
   | { type: 'voice_interrupt_commit'; turn_id: string }
   | { type: 'voice_heard'; turn_id: string; heard_chars: number }
-  | { type: 'voice_end'; turn_id: string | null }
-  | { type: 'voice_cancel' }
+  | { type: 'voice_end'; turn_id: string | null; mic?: MicReport }
+  | { type: 'voice_cancel'; mic?: MicReport }
   | ({ type: 'voice_latency'; turn_id: string } & VoiceLatencyReport)
 
 export type ClientFrame =
