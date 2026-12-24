@@ -1,4 +1,5 @@
 import { dispatchAction } from '@/actions'
+import { refreshGuidance } from '@/guidance'
 import { pushEnabled } from './config'
 import { handlePush, notifee, savePendingTap, tappedMessageId } from './display'
 import { parsePushData } from './plan'
@@ -11,6 +12,8 @@ if (pushEnabled) {
     const push = parsePushData(message.data)
     // Phase 7: an action from her, with the app closed or swiped away; resolves once it's answered.
     if (push?.type === 'phone_action') await dispatchAction(push.action)
+    // Live guidance: native reads the trip and shows its lines by itself.
+    else if (push?.type === 'guidance') refreshGuidance()
     else await handlePush(push)
   })
 }

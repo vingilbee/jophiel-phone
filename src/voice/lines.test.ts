@@ -60,7 +60,7 @@ describe('lines said at their moment', () => {
     expect(lines.say(line('a', 'now'))).toBe(false)
     expect(state.started).toHaveLength(1)
     expect(state.playing).toEqual([true, false])
-    expect(state.outcomes).toEqual([{ id: 'a', status: 'played', heardChars: 10, cutInOn: null }])
+    expect(state.outcomes).toEqual([{ id: 'a', status: 'played', version: 'plain', heardChars: 10, cutInOn: null }])
   })
 
   test.each(['user', 'her'] as const)('a "now" line cuts in on %s, and says so', (floor) => {
@@ -69,6 +69,20 @@ describe('lines said at their moment', () => {
     expect(lines.playing).toBe('now')
     finish()
     expect(state.outcomes[0]?.cutInOn).toBe(floor)
+  })
+
+  test('the wording for cutting in plays only when it cuts in, and what was heard is of that wording', () => {
+    const cutIn = { text: 'sorry, left!', pcm: new Int16Array(RATE / 2), sampleRate: RATE }
+    const { line, lines, state, finish } = setup('user')
+    lines.say(line('a', 'now', { cutIn }))
+    expect(state.started).toEqual([RATE / 2])
+    finish(1, RATE / 2)
+    expect(state.outcomes[0]).toEqual({ id: 'a', status: 'played', version: 'cut_in', heardChars: 12, cutInOn: 'user' })
+    state.floor = 'open'
+    lines.say(line('b', 'now', { cutIn }))
+    expect(state.started[1]).toBe(RATE)
+    finish()
+    expect(state.outcomes[1]?.version).toBe('plain')
   })
 
   test('a heads-up waits while either talks, then plays', () => {
@@ -92,7 +106,7 @@ describe('lines said at their moment', () => {
     state.floor = 'open'
     tick()
     expect(state.started).toHaveLength(0)
-    expect(state.outcomes).toEqual([{ id: 'a', status: 'dropped', heardChars: 0, cutInOn: null }])
+    expect(state.outcomes).toEqual([{ id: 'a', status: 'dropped', version: 'plain', heardChars: 0, cutInOn: null }])
   })
 
   test('a "now" line no longer wanted never plays either', () => {
@@ -107,7 +121,7 @@ describe('lines said at their moment', () => {
     lines.say(line('a', 'soon'))
     state.played = RATE / 2
     lines.say(line('b', 'now'))
-    expect(state.outcomes).toEqual([{ id: 'a', status: 'cut', heardChars: 5, cutInOn: null }])
+    expect(state.outcomes).toEqual([{ id: 'a', status: 'cut', version: 'plain', heardChars: 5, cutInOn: null }])
     expect(lines.playing).toBe('now')
     finish(1)
     expect(lines.playing).toBe('now')
@@ -129,7 +143,7 @@ describe('lines said at their moment', () => {
     lines.say(line('a', 'now'))
     state.played = RATE / 5
     lines.cut()
-    expect(state.outcomes).toEqual([{ id: 'a', status: 'cut', heardChars: 2, cutInOn: null }])
+    expect(state.outcomes).toEqual([{ id: 'a', status: 'cut', version: 'plain', heardChars: 2, cutInOn: null }])
     expect(lines.level).toBe(0)
   })
 

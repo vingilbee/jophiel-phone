@@ -10,6 +10,7 @@ import { jsClock, type Clock, type TimerHandle } from './clock'
  *  - 'now' (the turn itself) cuts in: what you're saying keeps being recorded, and her own reply is
  *    held (natively) and goes on from the same word after it.
  *
+ * A line can come in a second wording for cutting in; which one plays is settled the moment it starts.
  * Each line plays at most once. Pure apart from the injected native half and clock, so the rules can
  * be tested without a phone.
  */
@@ -21,8 +22,12 @@ export interface SpokenLine {
   pcm: Int16Array
   sampleRate: number
   when: 'soon' | 'now'
+  /** Her wording for when one of you is talking as it starts; without it the plain one plays. */
+  cutIn?: { text: string; pcm: Int16Array; sampleRate: number }
   /** Asked right before it plays: false = its moment has passed (the step changed). */
   stillWanted?: () => boolean
+  /** It starts playing now. */
+  onStart?: () => void
   /** What became of it. Called exactly once. */
   onOutcome?: (outcome: LineOutcome) => void
 }
@@ -34,7 +39,9 @@ export interface LineOutcome {
   id: string
   /** 'cut': it started but wasn't heard to the end. 'dropped': it never played. */
   status: 'played' | 'cut' | 'dropped'
-  /** How much of `text` was heard, as `heardTextEnd` counts it for a reply. */
+  /** Which wording played. */
+  version: 'plain' | 'cut_in'
+  /** How much of that wording was heard, as `heardTextEnd` counts it for a reply. */
   heardChars: number
   /** Who was talking when it cut in. */
   cutInOn: 'user' | 'her' | null
@@ -82,27 +89,33 @@ const IDS_KEPT = 200
 export function createLinePlayer(native: LineNative, events: LineEvents): LinePlayer {
   const clock = native.clock ?? jsClock()
   let waiting: SpokenLine[] = []
-  let current: { line: SpokenLine; token: number; cutInOn: 'user' | 'her' | null } | null = null
+  let current: {
+    line: SpokenLine
+    token: number
+    cutInOn: 'user' | 'her' | null
+    version: 'plain' | 'cut_in'
+    said: { text: string; pcm: Int16Array }
+  } | null = null
   let given: string[] = []
   let poll: TimerHandle | null = null
   let closed = false
 
   const dropped = (line: SpokenLine) =>
-    line.onOutcome?.({ id: line.id, status: 'dropped', heardChars: 0, cutInOn: null })
+    line.onOutcome?.({ id: line.id, status: 'dropped', version: 'plain', heardChars: 0, cutInOn: null })
 
   /** The line playing is over; `playedFrames` of it were heard. */
   const settle = (playedFrames: number) => {
     const ended = current
     if (!ended) return
     current = null
-    const { line, cutInOn } = ended
+    const { line, cutInOn, version, said } = ended
     // No word timings from the voice engine: assume the text is spread evenly over the audio.
-    const whole = playedFrames >= line.pcm.length
+    const whole = playedFrames >= said.pcm.length
     const heardChars = whole
-      ? line.text.length
-      : Math.floor((Math.max(0, playedFrames) / line.pcm.length) * line.text.length)
+      ? said.text.length
+      : Math.floor((Math.max(0, playedFrames) / said.pcm.length) * said.text.length)
     events.onPlaying?.(false)
-    line.onOutcome?.({ id: line.id, status: whole ? 'played' : 'cut', heardChars, cutInOn })
+    line.onOutcome?.({ id: line.id, status: whole ? 'played' : 'cut', version, heardChars, cutInOn })
   }
 
   const cut = () => {
@@ -110,14 +123,18 @@ export function createLinePlayer(native: LineNative, events: LineEvents): LinePl
   }
 
   const start = (line: SpokenLine, floor: Floor) => {
-    const bytes = new Uint8Array(line.pcm.buffer, line.pcm.byteOffset, line.pcm.byteLength)
-    const token = native.playLine(bytes, line.sampleRate, RESUME_GAP_MS)
+    const cutInOn = floor === 'user' || floor === 'her' ? floor : null
+    const cutIn = cutInOn && line.cutIn?.pcm.length ? line.cutIn : null
+    const said = cutIn ?? line
+    const bytes = new Uint8Array(said.pcm.buffer, said.pcm.byteOffset, said.pcm.byteLength)
+    const token = native.playLine(bytes, said.sampleRate, RESUME_GAP_MS)
     if (token < 0) {
       dropped(line)
       return
     }
-    current = { line, token, cutInOn: floor === 'user' || floor === 'her' ? floor : null }
+    current = { line, token, cutInOn, version: cutIn ? 'cut_in' : 'plain', said }
     events.onPlaying?.(true)
+    line.onStart?.()
   }
 
   const pump = () => {

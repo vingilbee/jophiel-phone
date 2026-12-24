@@ -531,6 +531,14 @@ describe('phase 8: now playing, the Maps trip, messages_on', () => {
     expect(Object.keys(frames.at(-1) as object).sort()).toEqual(['messages_on', 'observed_at'])
   })
 
+  test('says_lines: what this build can do, sent whole on connect and kept across a snapshot', () => {
+    expect(groupOf('says_lines')).toBeNull()
+    const senses = new PhoneSenses(fakeNative({ battery: 50 }).native, ALL_ON, () => T0)
+    senses.setLocal({ says_lines: true }, false)
+    expect(senses.report(true)).toMatchObject({ says_lines: true })
+    expect(senses.report(true)).toMatchObject({ says_lines: true })
+  })
+
   test('control_on: no sense switch holds it back, and a change goes out at once', () => {
     expect(groupOf('control_on')).toBeNull()
     expect(checkValue('control_on', false)).toBe(false)

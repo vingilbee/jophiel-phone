@@ -3,6 +3,7 @@ import { AppState } from 'react-native'
 import { setControlAllowed } from '@/actions'
 import { onSignOut } from '@/auth/session'
 import { getToken } from '@/auth/token'
+import { guidanceAvailable } from '@/guidance'
 import { clearNotificationsReporting, configureNotifications, notificationsAvailable, setNotificationsReporting } from '@/notifications'
 import { locationPermission } from '@/setup/permissions'
 import { getSettings, useSettings } from '@/settings/store'
@@ -81,6 +82,9 @@ export function useSensesBridge() {
     phoneSenses.setLocal({ control_on: controlOn }, !firstControl.current)
     firstControl.current = false
   }, [controlOn])
+
+  // Live guidance: she can only start guiding a trip on a phone that can say its lines.
+  useEffect(() => phoneSenses.setLocal({ says_lines: guidanceAvailable }, false), [])
 
   useEffect(() => {
     if (!sensesAvailable && !notificationsAvailable) return

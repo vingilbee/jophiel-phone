@@ -9,6 +9,9 @@ export type { AudioRoute }
 /** The native module is in this build (a build made before phase 4 doesn't have it). */
 export const audioAvailable = JophielAudio !== null
 
+/** This build can say lines over a call (one made before live guidance can't). */
+export const linesAvailable = typeof JophielAudio?.playLine === 'function'
+
 function native() {
   if (!JophielAudio) {
     throw Object.assign(new Error('This build has no voice audio. Rebuild the app.'), { code: 'ERR_NO_AUDIO_MODULE' })

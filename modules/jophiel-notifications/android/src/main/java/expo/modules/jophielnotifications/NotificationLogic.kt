@@ -273,7 +273,14 @@ internal class Coalescer<T>(private val windowMs: Long = COALESCE_MS) {
 }
 
 /** The Maps trip: the next step and the time left, from Google Maps' navigation notification. */
-internal data class Navigation(val nextStep: String, val distanceText: String?, val etaText: String?)
+internal data class Navigation(
+  val nextStep: String,
+  val distanceText: String?,
+  val etaText: String?,
+  /** How far along the trip, in metres, and its length, where Maps gives them (its progress bar). Never sent. */
+  val progress: Int? = null,
+  val length: Int? = null,
+)
 
 internal object MapsTrip {
   const val PACKAGE = "com.google.android.apps.maps"
@@ -313,6 +320,59 @@ internal object MapsTrip {
   fun worthSending(previous: Navigation?, next: Navigation?): Boolean {
     if (previous == null || next == null) return previous != next
     return previous.nextStep != next.nextStep || previous.etaText != next.etaText
+  }
+
+  private val AMOUNT = Regex("""^(\d+)(?:([.,])(\d+))?\s?(m|km|ft|mi|yd)$""", RegexOption.IGNORE_CASE)
+
+  /** "300 m", "1,2 km", "1,000 ft" in metres. Null when it isn't a distance. */
+  fun metres(distance: String?): Double? {
+    val (whole, _, part, unit) = AMOUNT.matchEntire(distance?.trim() ?: return null)?.destructured ?: return null
+    val small = unit.lowercase() !in setOf("km", "mi")
+    // Three digits after the mark in a small unit are thousands ("1,000 ft"), not decimals.
+    val amount = if (small && part.length == 3) (whole + part).toDouble() else "$whole.${part.ifEmpty { "0" }}".toDouble()
+    return amount * when (unit.lowercase()) {
+      "km" -> 1000.0
+      "mi" -> 1609.344
+      "ft" -> 0.3048
+      "yd" -> 0.9144
+      else -> 1.0
+    }
+  }
+}
+
+/**
+ * How often Maps updates its distance (live guidance): one line per update of its notification, to see
+ * whether a line can be timed by it or the phone needs its own GPS. Numbers only, never a street or a
+ * place: a step is its count in the trip, by its words changing (two steps in a row with the same words
+ * show as the distance going up). `progress` and `length`: Maps' own count of the trip, seen as metres.
+ */
+internal class TripLog {
+  private var words: String? = null
+  private var step = 0
+  private var under = false
+
+  /** The line for this update, or null when there's no trip and there was none. */
+  fun line(at: Long, next: Navigation?, screenOn: Boolean): String? {
+    if (next == null) {
+      if (!under) return null
+      under = false
+      words = null
+      step = 0
+      return "$at,end,,${flag(screenOn)},,"
+    }
+    under = true
+    if (next.nextStep != words) {
+      words = next.nextStep
+      step++
+    }
+    val metres = MapsTrip.metres(next.distanceText)?.let { Math.round(it).toString() } ?: ""
+    return "$at,$step,$metres,${flag(screenOn)},${next.progress ?: ""},${next.length ?: ""}"
+  }
+
+  private fun flag(on: Boolean) = if (on) 1 else 0
+
+  companion object {
+    const val HEADER = "at_ms,step,metres,screen_on,progress,length"
   }
 }
 

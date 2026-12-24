@@ -13,11 +13,13 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.PowerManager
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import org.json.JSONObject
+import java.io.File
 import java.time.ZoneId
 
 /** What a reply / dismiss / media command came to, as the phone_action_result's status / reason. */
@@ -31,6 +33,8 @@ internal data class Answer(val status: String, val reason: String? = null)
  */
 class JophielNotificationListener : NotificationListenerService() {
   companion object {
+    private const val TRIP_LOG_BYTES = 2_000_000L
+
     @Volatile
     internal var instance: JophielNotificationListener? = null
 
@@ -49,6 +53,7 @@ class JophielNotificationListener : NotificationListenerService() {
   private var media: Media? = null
   private var navigation: Navigation? = null
   private var navigationKey: String? = null
+  private val tripLog = TripLog()
   private val flush = Runnable { flushDue() }
 
   override fun onCreate() {
@@ -110,6 +115,7 @@ class JophielNotificationListener : NotificationListenerService() {
         live.clear()
         navigation = null
         navigationKey = null
+        Guidance.moved(this, null)
         media?.forget()
         Outbox.clearAll(this)
       }
@@ -257,10 +263,28 @@ class JophielNotificationListener : NotificationListenerService() {
       extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString(),
       extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString(),
     )
-    reportNavigation(next)
+    val length = extras.getInt(Notification.EXTRA_PROGRESS_MAX, 0)
+    val counted = length > 0 && !extras.getBoolean(Notification.EXTRA_PROGRESS_INDETERMINATE)
+    reportNavigation(if (counted) next?.copy(progress = extras.getInt(Notification.EXTRA_PROGRESS), length = length) else next)
+  }
+
+  /** Numbers only (TripLog), in the app's own files on the phone: `adb pull` reads it, nothing sends it. */
+  private fun logTrip(next: Navigation?) {
+    val line = tripLog.line(System.currentTimeMillis(), next, getSystemService(PowerManager::class.java).isInteractive) ?: return
+    try {
+      val file = File(getExternalFilesDir(null) ?: return, "trip_distances.csv")
+      if (file.length() > TRIP_LOG_BYTES) file.delete()
+      if (!file.exists()) file.writeText(TripLog.HEADER + "\n")
+      file.appendText(line + "\n")
+    } catch (e: Exception) {
+      Log.w(TAG, "trip distance not logged", e)
+    }
   }
 
   private fun reportNavigation(next: Navigation?) {
+    logTrip(next)
+    // Every update, distance-only ones too: her lines are timed by it (nothing of it is sent).
+    Guidance.moved(this, next)
     if (!MapsTrip.worthSending(navigation, next)) {
       navigation = next
       return

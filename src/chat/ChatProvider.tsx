@@ -6,6 +6,7 @@ import { updateSettings } from '@/settings/store'
 import { clearPresentedNotifications } from '@/push/display'
 import { retryPushRegistration } from '@/push/registration'
 import { attachActionsSocket, detachActionsSocket, dispatchAction, parseAction } from '@/actions'
+import { refreshGuidance } from '@/guidance'
 import { attachNotificationsSocket, detachNotificationsSocket, setNotificationsLive } from '@/notifications'
 import { phoneSenses } from '@/senses/native'
 import { ChatConnection } from './connection'
@@ -104,6 +105,7 @@ export function ChatProvider({ children }: { children: ReactNode }) {
             const action = parseAction(frame, Date.now())
             if (action) void dispatchAction(action)
           },
+          onGuidance: refreshGuidance,
           onReadyChange: setVoiceReady,
           onOpenChange: (isOpen) => {
             setOpen(isOpen)

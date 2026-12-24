@@ -23,7 +23,7 @@ class JophielNotificationsModule : Module() {
   override fun definition() = ModuleDefinition {
     Name("JophielNotifications")
 
-    Events("onNotifications")
+    Events("onNotifications", "onGuidance", "onLineDue")
 
     /** "Notification access" is on for Jophiel. */
     Function("hasAccess") { hasAccess(context) }
@@ -69,7 +69,10 @@ class JophielNotificationsModule : Module() {
       val ctx = context
       val previous = Store.credentials(ctx)
       // Another server: what the last one was told means nothing here.
-      if (previous != null && previous.serverUrl != serverUrl) Store.clearAccount(ctx)
+      if (previous != null && previous.serverUrl != serverUrl) {
+        Store.clearAccount(ctx)
+        Guidance.reset(ctx)
+      }
       Store.setCredentials(ctx, Store.Credentials(serverUrl, token))
     }
 
@@ -78,6 +81,7 @@ class JophielNotificationsModule : Module() {
       val ctx = context
       Outbox.cancelAll(ctx)
       Store.clearAccount(ctx)
+      Guidance.reset(ctx)
       Contacts.forgetCache()
     }
 
@@ -101,6 +105,38 @@ class JophielNotificationsModule : Module() {
 
     /** JS sent batch `id` over the socket (`sent`), or has no socket: then it goes as a background POST. */
     Function("settled") { id: String, sent: Boolean -> Outbox.settled(context, id, sent) }
+
+    // ---- Live guidance (Guidance.kt) ----
+
+    /** Something about the trip she's guiding changed (a `guidance` frame or push), or JS just connected. */
+    Function("refreshGuidance") { Guidance.refresh(context) }
+
+    /** A call is on: due lines go to JS (`onLineDue`), with the ones to fetch ahead (`onGuidance`). Off: they're shown. */
+    Function("setGuidanceVoice") { on: Boolean ->
+      Guidance.setVoice(
+        context,
+        if (!on) null else object : Guidance.Voice {
+          override fun lines(json: String) = tell("onGuidance", "lines", json)
+          override fun due(json: String) = tell("onLineDue", "line", json)
+        },
+      )
+    }
+
+    /** JS says this line now (false: too late, it was shown instead). */
+    Function("claimLine") { id: String -> Guidance.claim(id) }
+
+    /** Asked right before it's said: false once its step passed or she replaced it. */
+    Function("lineWanted") { id: String -> Guidance.wanted(id) }
+
+    Function("lineStarted") { id: String -> Guidance.started(id) }
+
+    /** It wasn't said after all: shown as a notification if it's still for now. */
+    Function("lineUnsaid") { id: String -> Guidance.unsaid(context, id) }
+
+    /** It was said: `played` or `cut`, in which wording, how much was heard, and who it cut in on. */
+    Function("lineSaid") { id: String, status: String, version: String, heardChars: Int, cutInOn: String? ->
+      Guidance.settle(context, id, status, version, heardChars, cutInOn)
+    }
 
     /** For Settings: access, whether the listener is bound, how many notifications she knows of, when last sent. */
     Function("status") {
@@ -136,10 +172,18 @@ class JophielNotificationsModule : Module() {
       listener.mediaControl(command) { promise.resolve(answer(it)) }
     }
 
-    OnDestroy { runCatching { Outbox.setLive(context, null) } }
+    OnDestroy {
+      runCatching { Outbox.setLive(context, null) }
+      runCatching { Guidance.setVoice(context, null) }
+    }
   }
 
   private val main = android.os.Handler(android.os.Looper.getMainLooper())
+
+  /** JS that's gone doesn't answer, and the line is then shown (Guidance). */
+  private fun tell(event: String, key: String, json: String) {
+    runCatching { sendEvent(event, mapOf(key to json)) }
+  }
 
   /** The bound listener, or the promise answered with why there's none. */
   private fun listener(promise: Promise): JophielNotificationListener? {

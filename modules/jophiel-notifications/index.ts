@@ -27,6 +27,10 @@ export type JophielNotificationsEvents = {
   /** While live: a `phone_notifications` frame (JSON text) for the socket. */
   /** A batch for the socket; answer with `settled(id, sent)`. */
   onNotifications: (event: { id: string; body: string }) => void
+  /** Live guidance, while a call is on: the lines still to say (JSON text), to fetch their audio ahead. */
+  onGuidance: (event: { lines: string }) => void
+  /** This line's moment has come (JSON text): `claimLine` it, then say it. */
+  onLineDue: (event: { line: string }) => void
 }
 
 declare class JophielNotificationsModule extends NativeModule<JophielNotificationsEvents> {
@@ -49,6 +53,21 @@ declare class JophielNotificationsModule extends NativeModule<JophielNotificatio
   mediaControl(command: 'play' | 'pause' | 'next' | 'previous'): Promise<ListenerAnswer>
   /** Top hit for `query` through the app's media session (no app opened); `no_media_session` when it has none. */
   playFromSearch(packageName: string, query: string): Promise<ListenerAnswer>
+
+  // Live guidance (Guidance.kt): it follows Maps' distance and decides when each line is due, app
+  // closed or not. Missing in a build made before it.
+  /** Read the trip from the backend again. */
+  refreshGuidance?(): void
+  /** A call is on, so due lines come to JS; otherwise they're shown as notifications. */
+  setGuidanceVoice?(on: boolean): void
+  /** False: too late, it was shown instead. */
+  claimLine?(id: string): boolean
+  /** False once its step passed, or she replaced or stopped it. */
+  lineWanted?(id: string): boolean
+  lineStarted?(id: string): void
+  /** It wasn't said after all: shown if it's still for now. */
+  lineUnsaid?(id: string): void
+  lineSaid?(id: string, status: 'played' | 'cut', version: 'plain' | 'cut_in', heardChars: number, cutInOn: 'user' | 'her' | null): void
 }
 
 /** Null in a build made before this module existed: rebuild with `bunx expo run:android`. */

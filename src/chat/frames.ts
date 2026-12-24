@@ -92,12 +92,14 @@ export type ServerFrame =
       /** A late answer: this replaces the text of the line already shown with this id ("sent, no answer yet"). */
       replaces?: boolean
     }
+  /** Live guidance: the trip she's guiding changed; the phone reads it again (src/guidance). */
+  | { type: 'guidance'; trip_id: string; revision: number }
 
 const HANDLED = new Set([
   'meta', 'history', 'ack', 'seen', 'token', 'sticker', 'nudge_start', 'nudge_token', 'nudge_sticker',
   'nudge_end', 'reply_interrupted', 'state', 'done', 'stopped', 'error',
   'transcript', 'audio_start', 'audio_segment', 'audio_end', 'barge_resolved',
-  'phone_action', 'phone_activity',
+  'phone_action', 'phone_activity', 'guidance',
 ])
 
 /** Parse a text frame; frames the phone doesn't handle (thought, subagent…) give null. */
@@ -144,6 +146,7 @@ export const PHONE_FIELDS = [
   'navigation',
   'messages_on',
   'control_on',
+  'says_lines',
 ] as const
 
 export type PhoneField = (typeof PHONE_FIELDS)[number]
@@ -172,6 +175,8 @@ export interface PhoneState {
   messages_on: boolean | null
   /** Phase 9: the master switch and Phone control both on (false wipes her short-term screen memory). */
   control_on: boolean | null
+  /** Live guidance: this build can say the lines she writes for a trip. */
+  says_lines: boolean | null
 }
 
 export interface MediaState {

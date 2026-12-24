@@ -15,6 +15,8 @@ export type PushData =
   | { type: 'clear'; conversationId: string | null }
   /** Phase 7: an action for this phone while it has no socket (args come as JSON text). */
   | { type: 'phone_action'; action: PhoneAction }
+  /** Live guidance: the trip she's guiding changed; read it again (src/guidance). Never a notification itself. */
+  | { type: 'guidance' }
 
 /** FCM data payloads are string maps; anything unexpected is ignored. */
 export function parsePushData(data: Record<string, unknown> | undefined, now: number = Date.now()): PushData | null {
@@ -23,6 +25,7 @@ export function parsePushData(data: Record<string, unknown> | undefined, now: nu
     const action = parseAction(data, now)
     return action ? { type: 'phone_action', action } : null
   }
+  if (data.type === 'guidance') return { type: 'guidance' }
   const str = (value: unknown) => (typeof value === 'string' && value ? value : null)
   if (data.type === 'clear') return { type: 'clear', conversationId: str(data.conversation_id) }
   if (data.type === 'message') {

@@ -1,0 +1,358 @@
+package expo.modules.jophielnotifications
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.SystemClock
+import android.util.Log
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.time.Instant
+import java.util.concurrent.Executors
+
+/**
+ * Live guidance on the phone: the lines she wrote for a Maps trip, each said at its distance
+ * (contract: `../app/backend/app/services/guidance.py`). It lives here, beside the listener that reads
+ * Maps' distance, so it goes on with the app closed; distances never leave the phone.
+ *
+ * It reads the trip whole from the backend: when told to (a `guidance` frame or push), at every
+ * new Maps step and [AGAIN_MS] after it (the backend hears of the step only then), and every
+ * [POLL_MS] while guiding, so a lost push costs little. What's due goes to JS
+ * to be said when a call is on (`voice`); with no call, or JS not answering, it's shown as a
+ * notification with a buzz. What became of each line is kept on disk until the backend has it.
+ */
+internal object Guidance {
+  private const val CHANNEL = "guidance"
+  private const val NOTIFICATION_ID = 7401
+  /** JS that doesn't take a due line in this long is asleep or gone. */
+  private const val CLAIM_MS = 1_500L
+  private const val POLL_MS = 20_000L
+  private const val AGAIN_MS = 3_000L
+  /** Near a turn Maps gives no distance: how often it's worked out instead. */
+  private const val LOOK_MS = 1_000L
+  private const val RETRY_MS = 5_000L
+  private const val RETRY_MAX_MS = 60_000L
+  /** An outcome this old is of no use any more. */
+  private const val OUTCOME_MAX_AGE_MS = 6 * 3600_000L
+  private const val TIMEOUT_MS = 8_000
+
+  /** The call, as JS runs it: the lines to fetch ahead, and the one due now. */
+  internal interface Voice {
+    fun lines(json: String)
+    fun due(json: String)
+  }
+
+  private var follow = GuideFollow()
+  /** What Maps showed last. */
+  private var shown: Navigation? = null
+  private var voice: Voice? = null
+  /** Lines JS was told are due and hasn't taken yet. */
+  private val unclaimed = HashMap<String, GuideLine>()
+  /** Every line given and not settled yet, for showing it after all. */
+  private val open = HashMap<String, GuideLine>()
+  private var reading = false
+  /** Maps came to a new step: one more read soon after the first. */
+  private var again = false
+  private var failures = 0
+  /** Sign-out: an answer still on its way belongs to the account before it. */
+  private var generation = 0
+
+  private val handler by lazy { Handler(HandlerThread("jophiel-guidance").apply { start() }.looper) }
+  /** One at a time and in order: an outcome is in before the trip is read again. */
+  private val net = Executors.newSingleThreadExecutor()
+  private val refreshToken = Any()
+  private val lookToken = Any()
+
+  // ---- What Maps shows ----
+
+  /** Every update of Maps' notification, distance-only ones too. */
+  @Synchronized
+  fun moved(context: Context, now: Navigation?) {
+    val app = context.applicationContext
+    shown = now
+    if (follow.moved(now, SystemClock.elapsedRealtime())) {
+      // What's shown is about the turn before.
+      manager(app).cancel(NOTIFICATION_ID)
+      if (now != null) {
+        again = true
+        refresh(app)
+      }
+    }
+    sayDue(app)
+  }
+
+  // ---- What the backend holds ----
+
+  /** Read the trip again now. */
+  @Synchronized
+  fun refresh(context: Context) {
+    val app = context.applicationContext
+    handler.removeCallbacksAndMessages(refreshToken)
+    if (reading) return
+    reading = true
+    val asked = generation
+    net.execute { read(app, asked) }
+  }
+
+  @Synchronized
+  private fun refreshIn(app: Context, ms: Long) {
+    handler.removeCallbacksAndMessages(refreshToken)
+    handler.postAtTime({ refresh(app) }, refreshToken, SystemClock.uptimeMillis() + ms)
+  }
+
+  private fun read(app: Context, asked: Int) {
+    val credentials = Store.credentials(app)
+    // From here on, something new asks for another read.
+    synchronized(this) { reading = false }
+    if (credentials == null) return
+    try {
+      sendOutcomes(app, credentials)
+      val (code, body) = http(credentials, "GET", "/api/phone/guidance", null)
+      when {
+        code == 200 -> loaded(app, asked, parse(body))
+        // A backend without guidance.
+        code == 404 -> loaded(app, asked, null)
+        code == 401 -> Log.i(TAG, "guidance refused (401)")
+        else -> throw IOException("HTTP $code")
+      }
+    } catch (e: Exception) {
+      Log.i(TAG, "guidance not read: ${e.message}")
+      synchronized(this) {
+        if (asked != generation || (follow.step == null && Store.outcomes(app).isEmpty())) return
+        refreshIn(app, (RETRY_MS shl failures.coerceAtMost(4)).coerceAtMost(RETRY_MAX_MS))
+        failures++
+      }
+    }
+  }
+
+  @Synchronized
+  private fun loaded(app: Context, asked: Int, trip: GuideTrip?) {
+    if (asked != generation) return
+    failures = 0
+    follow.load(trip)
+    tellVoice()
+    if (trip != null && follow.step != null) refreshIn(app, if (again) AGAIN_MS else POLL_MS)
+    again = false
+    sayDue(app)
+  }
+
+  private fun parse(body: String): GuideTrip? {
+    val trip = JSONObject(body).optJSONObject("trip") ?: return null
+    val lines = trip.getJSONArray("lines")
+    return GuideTrip(
+      trip.getString("id"),
+      trip.getInt("revision"),
+      (0 until lines.length()).map { at ->
+        val line = lines.getJSONObject(at)
+        GuideLine(
+          id = line.getString("id"),
+          stepText = line.getString("step_text"),
+          source = line.getString("source"),
+          soon = line.getString("when") == "soon",
+          distanceM = line.getInt("distance_m"),
+          text = line.getString("text"),
+          raw = line.toString(),
+        )
+      },
+    )
+  }
+
+  // ---- Saying it ----
+
+  /** A call is on (JS says the lines), or null: they're shown. */
+  @Synchronized
+  fun setVoice(context: Context, next: Voice?) {
+    val app = context.applicationContext
+    voice = next
+    if (next != null) {
+      tellVoice()
+      refresh(app)
+      return
+    }
+    // Told, but the call ended before JS took them.
+    val left = unclaimed.values.toList()
+    unclaimed.clear()
+    left.forEach { show(app, it) }
+  }
+
+  private fun tellVoice() {
+    voice?.lines("[" + follow.waiting.joinToString(",") { it.raw } + "]")
+  }
+
+  private fun sayDue(app: Context) {
+    handler.removeCallbacksAndMessages(lookToken)
+    while (true) {
+      val line = follow.due(SystemClock.elapsedRealtime()) ?: break
+      open[line.id] = line
+      val sink = voice
+      if (sink == null) {
+        show(app, line)
+        continue
+      }
+      unclaimed[line.id] = line
+      handler.postDelayed({ unanswered(app, line) }, CLAIM_MS)
+      sink.due(line.raw)
+    }
+    if (follow.untold) handler.postAtTime({ look(app) }, lookToken, SystemClock.uptimeMillis() + LOOK_MS)
+  }
+
+  @Synchronized
+  private fun look(app: Context) = sayDue(app)
+
+  @Synchronized
+  private fun unanswered(app: Context, line: GuideLine) {
+    if (unclaimed.remove(line.id) != null) show(app, line)
+  }
+
+  /** JS says this line. False: too late, it was shown instead. */
+  @Synchronized
+  fun claim(id: String): Boolean = unclaimed.remove(id) != null
+
+  @Synchronized
+  fun wanted(id: String): Boolean = follow.wanted(id)
+
+  @Synchronized
+  fun started(id: String) = follow.started(id, SystemClock.elapsedRealtime())
+
+  /** JS couldn't say it (the call ended, no audio, its moment passed): shown if it's still for now. */
+  @Synchronized
+  fun unsaid(context: Context, id: String) {
+    val app = context.applicationContext
+    show(app, open[id] ?: return)
+  }
+
+  private fun show(app: Context, line: GuideLine) {
+    if (!follow.guiding) {
+      // She stopped, or the trip is over: the backend knows.
+      open.remove(line.id)
+      return
+    }
+    if (!follow.wanted(line.id)) {
+      // Replaced by a newer line of hers: that one may be due already. Otherwise its moment passed.
+      if (follow.replaced(line.id)) {
+        open.remove(line.id)
+        sayDue(app)
+      } else {
+        settle(app, line.id, "dropped", null, null, null)
+      }
+      return
+    }
+    // Not allowed to show anything: then nothing was said, and nothing is claimed.
+    if (notify(app, line)) settle(app, line.id, "notified", null, null, null) else open.remove(line.id)
+  }
+
+  private fun notify(app: Context, line: GuideLine): Boolean {
+    val manager = manager(app)
+    if (manager.getNotificationChannel(CHANNEL) == null) {
+      manager.createNotificationChannel(
+        NotificationChannel(CHANNEL, "Directions", NotificationManager.IMPORTANCE_HIGH).apply {
+          description = "What Jophiel says on a trip she's guiding, when no call is on."
+          setSound(null, null)
+          enableVibration(true)
+          vibrationPattern = longArrayOf(0, 250, 150, 250)
+        },
+      )
+    }
+    if (!manager.areNotificationsEnabled()) return false
+    if (manager.getNotificationChannel(CHANNEL)?.importance == NotificationManager.IMPORTANCE_NONE) return false
+    val icon = app.resources.getIdentifier("ic_stat_jophiel", "drawable", app.packageName)
+    val launch = app.packageManager.getLaunchIntentForPackage(app.packageName)
+      ?.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+    val notification = Notification.Builder(app, CHANNEL)
+      .setSmallIcon(if (icon != 0) icon else app.applicationInfo.icon)
+      // Maps' words are never passed off as hers.
+      .setContentTitle(if (line.source == "maps") "Google Maps" else "Jophiel")
+      .setContentText(line.text)
+      .setStyle(Notification.BigTextStyle().bigText(line.text))
+      .setCategory(Notification.CATEGORY_NAVIGATION)
+      .setAutoCancel(true)
+      .apply {
+        if (launch != null) {
+          setContentIntent(PendingIntent.getActivity(app, 0, launch, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+        }
+      }
+      .build()
+    return try {
+      // One at a time: the turn takes the heads-up's place, and buzzes again.
+      manager.notify(NOTIFICATION_ID, notification)
+      true
+    } catch (e: SecurityException) {
+      false
+    }
+  }
+
+  private fun manager(app: Context) = app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+  // ---- What became of it ----
+
+  @Synchronized
+  fun settle(context: Context, id: String, status: String, version: String?, heardChars: Int?, cutInOn: String?) {
+    val app = context.applicationContext
+    if (open.remove(id) == null) return
+    val body = JSONObject()
+      .put("status", status)
+      .put("version", version ?: JSONObject.NULL)
+      .put("heard_chars", heardChars ?: JSONObject.NULL)
+      .put("cut_in_on", cutInOn ?: JSONObject.NULL)
+      .put("distance_m", follow.metresOf(id) ?: JSONObject.NULL)
+      .put("at", Instant.now().toString())
+    Store.addOutcome(app, id, body, System.currentTimeMillis())
+    refresh(app)
+  }
+
+  /** Throws when the backend can't be reached: they stay, and go first next time. */
+  private fun sendOutcomes(app: Context, credentials: Store.Credentials) {
+    for (outcome in Store.outcomes(app)) {
+      if (System.currentTimeMillis() - outcome.at <= OUTCOME_MAX_AGE_MS) {
+        val (code, _) = http(credentials, "POST", "/api/phone/guidance/lines/${outcome.line}/outcome", outcome.body)
+        if (code == 401 || code == 408 || code == 429 || code >= 500) throw IOException("outcome: HTTP $code")
+        if (code >= 400) Log.w(TAG, "line outcome refused ($code)")
+      }
+      Store.removeOutcome(app, outcome.line)
+    }
+  }
+
+  private fun http(credentials: Store.Credentials, method: String, path: String, body: String?): Pair<Int, String> {
+    val connection = URL(credentials.serverUrl.trimEnd('/') + path).openConnection() as HttpURLConnection
+    try {
+      connection.requestMethod = method
+      connection.connectTimeout = TIMEOUT_MS
+      connection.readTimeout = TIMEOUT_MS
+      connection.setRequestProperty("Accept", "application/json")
+      connection.setRequestProperty("Authorization", "Bearer ${credentials.token}")
+      if (body != null) {
+        connection.doOutput = true
+        connection.setRequestProperty("Content-Type", "application/json")
+        connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+      }
+      val code = connection.responseCode
+      val text = (if (code < 400) connection.inputStream else connection.errorStream)
+        ?.use { it.readBytes().toString(Charsets.UTF_8) }.orEmpty()
+      return code to text
+    } finally {
+      connection.disconnect()
+    }
+  }
+
+  /** Signed out, or another server: nothing of that account's trip stays. */
+  @Synchronized
+  fun reset(context: Context) {
+    generation++
+    handler.removeCallbacksAndMessages(null)
+    // The trip in Maps goes on: what it shows is still known.
+    follow = GuideFollow().also { it.moved(shown, SystemClock.elapsedRealtime()) }
+    unclaimed.clear()
+    open.clear()
+    failures = 0
+    Store.clearOutcomes(context.applicationContext)
+    manager(context.applicationContext).cancel(NOTIFICATION_ID)
+  }
+}

@@ -5,6 +5,7 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { AppState } from 'react-native'
 import { fetchCapabilities } from '@/api/auth'
 import { useChat } from '@/chat/ChatProvider'
+import { setGuidanceVoice } from '@/guidance'
 import { batteryPermission, microphonePermission, requestMicrophonePermission, showsBatteryStep } from '@/setup/permissions'
 import { getSettings, updateSettings, useSettings } from '@/settings/store'
 import { audioAvailable, onCallAction, onCallServiceState, startCallService, stopCallService, updateCallNotification } from './audio'
@@ -119,6 +120,16 @@ export function VoiceProvider({ children }: { children: ReactNode }) {
       voiceState: session.state,
     })
   }, [session.state, session.muted, session.pausedForCall, live, setVoiceSense])
+
+  // Live guidance: during a call (muted too) her lines for the trip are said; otherwise, and while a
+  // phone call has the audio, they're shown.
+  const { sayLine } = session
+  const saysLines = live && !session.pausedForCall
+  useEffect(() => {
+    if (!saysLines) return
+    setGuidanceVoice(sayLine)
+    return () => setGuidanceVoice(null)
+  }, [saysLines, sayLine])
 
   // The screen stays on during a call.
   useEffect(() => {

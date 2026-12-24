@@ -67,8 +67,26 @@ An older build still runs; the call button just stays hidden (no audio module).
   goes on from the same word, and what you're saying keeps being recorded. A `soon` line waits for a
   pause and is dropped if `stillWanted` says no. While a line plays and you aren't talking, the mic
   sends nothing (`src/voice/micGate.ts`), so she never hears herself as you. `onOutcome` says whether
-  it played, how much was heard and who it cut in on. Nothing calls it yet but the Developer screen's
-  **Lines during a call** (a stand-in line, 8 s after you press). Needs a build with this module.
+  it played, how much was heard and who it cut in on. `cutIn` is her wording for when it cuts in. The
+  Developer screen's **Lines during a call** plays a stand-in line, 8 s after you press. Needs a build
+  with this module.
+
+## Live guidance
+
+She guides a Google Maps trip with lines written ahead; the phone says each at its distance. Contract:
+`../app/backend/app/services/guidance.py`.
+
+- **When** is native (`modules/jophiel-notifications`: `GuidanceLogic.kt` decides, `Guidance.kt` does the
+  rest), beside the listener that reads Maps' notification, so it goes on with the app closed. It
+  reads the trip on a `guidance` frame or push, at each new step and 3 s after, and every 20 s.
+- **How far**: Maps' own distance. For the last stretch (about 35 to 50 m on foot) Maps shows none: then the last
+  one less the metres walked since, by its progress bar's count, else at walking pace.
+- **On a call** (muted too) `src/guidance` fetches the audio ahead and says the line. **With no call**,
+  or if JS doesn't answer in 1.5 s, it's a notification with a buzz (channel "Directions").
+- What became of each line is kept on the phone until the backend has it.
+- `trip_distances.csv` (`adb pull /sdcard/Android/data/com.jophiel.app/files/trip_distances.csv`): each
+  update of Maps' notification in numbers, never a street.
+- Needs a backend that knows `says_lines`: an older one refuses the whole `sense` frame.
 
 ## Release build (real phone over Tailscale)
 
@@ -99,7 +117,7 @@ off (it stripped WorkManager's constructor and crashed the app on launch).
 | `bun start` | Metro for the dev build |
 | `bun run typecheck` | `tsc --noEmit` |
 | `bun run lint` | oxlint |
-| `bun test src` | unit tests (store/merge, queue, ticks, backoff, markdown, notification grouping, voice frames/fencing, VAD, player, lines, mic gate) |
+| `bun test src` | unit tests (store/merge, queue, ticks, backoff, markdown, notification grouping, voice frames/fencing, VAD, player, lines, mic gate, guidance) |
 | `bun run gen:api` | regenerate `src/api/types.gen.ts` from the backend's `/openapi.json` |
 
 ## Layout

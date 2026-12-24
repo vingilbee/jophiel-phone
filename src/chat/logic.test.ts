@@ -118,6 +118,7 @@ describe('push plan', () => {
     expect(parsePushData({ type: 'clear', conversation_id: 'c1' })).toEqual({ type: 'clear', conversationId: 'c1' })
     expect(parsePushData({ type: 'message' })).toBeNull()
     expect(parsePushData({ type: 'other' })).toBeNull()
+    expect(parsePushData({ type: 'guidance', trip_id: 't1', revision: '3' })).toEqual({ type: 'guidance' })
   })
   test('text hidden unless the push carries it, trimmed', () => {
     expect(messageNotification({ type: 'message', messageId: 'm', conversationId: null, text: null }).body).toBe(HIDDEN_TEXT)

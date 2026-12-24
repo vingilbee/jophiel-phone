@@ -207,6 +207,29 @@ class NotificationLogicTest {
     assertFalse(MapsTrip.worthSending(null, null))
   }
 
+  @Test
+  fun distancesInMetres() {
+    assertEquals(300.0, MapsTrip.metres("300 m")!!, 0.01)
+    assertEquals(1200.0, MapsTrip.metres("1,2 km")!!, 0.01)
+    assertEquals(500.0, MapsTrip.metres("0.5 km")!!, 0.01)
+    assertEquals(304.8, MapsTrip.metres("1,000 ft")!!, 0.01)
+    assertEquals(3218.69, MapsTrip.metres("2 mi")!!, 0.01)
+    assertNull(MapsTrip.metres("Turn left"))
+    assertNull(MapsTrip.metres(null))
+  }
+
+  @Test
+  fun tripLogHoldsNumbersOnly() {
+    val log = TripLog()
+    assertNull(log.line(1, null, true))
+    assertEquals("2,1,300,1,,", log.line(2, Navigation("Turn left onto Jl. Kemang Raya", "300 m", null), true))
+    assertEquals("3,1,250,0,40,633", log.line(3, Navigation("Turn left onto Jl. Kemang Raya", "250 m", null, 40, 633), false))
+    assertEquals("4,2,,0,,", log.line(4, Navigation("Turn right", null, null), false))
+    assertEquals("5,end,,0,,", log.line(5, null, false))
+    assertNull(log.line(6, null, false))
+    assertEquals("7,1,80,1,,", log.line(7, Navigation("Turn right", "80 m", null), true))
+  }
+
   // ---- Reply check ----
 
   @Test

@@ -1,6 +1,7 @@
 import * as Device from 'expo-device'
 import { AppState } from 'react-native'
 import { dispatchAction } from '@/actions'
+import { refreshGuidance } from '@/guidance'
 import { deleteDevice, registerDevice } from '@/api/phone'
 import { notificationPermission } from '@/setup/permissions'
 import { pushEnabled } from './config'
@@ -52,6 +53,7 @@ export function startPush(): () => void {
     if (push?.type === 'clear') await handlePush(push)
     // Phase 7: an action pushed while the app is open but its socket was down (a repeat is ignored).
     else if (push?.type === 'phone_action') await dispatchAction(push.action)
+    else if (push?.type === 'guidance') refreshGuidance()
   })
   return () => {
     appState.remove()

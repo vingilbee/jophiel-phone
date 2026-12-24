@@ -32,6 +32,7 @@ internal object Store {
   private const val SENT = "sent"
   private const val LAST_SENT_AT = "lastSentAt"
   private const val CREDENTIALS = "credentials"
+  private const val OUTCOMES = "guidanceOutcomes"
 
   private fun prefs(context: Context): SharedPreferences =
     context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -122,6 +123,36 @@ internal object Store {
 
   fun markSentAt(context: Context, at: Long) {
     prefs(context).edit().putLong(LAST_SENT_AT, at).apply()
+  }
+
+  // ---- Live guidance: what became of each line, until the backend has it (Guidance) ----
+
+  data class Outcome(val line: String, val body: String, val at: Long)
+
+  @Synchronized
+  fun outcomes(context: Context): List<Outcome> = runCatching {
+    val array = JSONArray(prefs(context).getString(OUTCOMES, null) ?: return emptyList())
+    (0 until array.length()).map { array.getJSONObject(it) }
+      .map { Outcome(it.getString("line"), it.getString("body"), it.getLong("at")) }
+  }.getOrDefault(emptyList())
+
+  private fun setOutcomes(context: Context, outcomes: List<Outcome>) {
+    val array = JSONArray()
+    outcomes.forEach { array.put(JSONObject().put("line", it.line).put("body", it.body).put("at", it.at)) }
+    prefs(context).edit().putString(OUTCOMES, array.toString()).apply()
+  }
+
+  @Synchronized
+  fun addOutcome(context: Context, line: String, body: JSONObject, at: Long) =
+    setOutcomes(context, outcomes(context) + Outcome(line, body.toString(), at))
+
+  @Synchronized
+  fun removeOutcome(context: Context, line: String) =
+    setOutcomes(context, outcomes(context).filter { it.line != line })
+
+  @Synchronized
+  fun clearOutcomes(context: Context) {
+    prefs(context).edit().remove(OUTCOMES).apply()
   }
 
   // ---- Credentials for background sends ----
