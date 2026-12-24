@@ -26,7 +26,7 @@ import {
 import { usePermissions, type Permissions } from '@/setup/usePermissions'
 import { updateSettings, useSettings, type CallMic } from '@/settings/store'
 import { space, useColors } from '@/theme'
-import { micChoiceAvailable } from '@/voice/audio'
+import { micChoiceAvailable, micTestAvailable } from '@/voice/audio'
 
 /** Settings → Her actions: one switch per group under the master switch (phase 8). */
 const ACTION_GROUP_TEXT: Record<ActionGroup, { title: string; on: string; off: string }> = {
@@ -345,6 +345,16 @@ export default function Settings() {
               icon="tune-vertical"
               title="Voice tuning and phone actions"
               supporting="Mic meter, echo check, VAD values, echo fallbacks, phone action tests"
+              onPress={() => router.push('/developer')}
+            />
+          </>
+        ) : micTestAvailable ? (
+          <>
+            <SectionHeader title="Developer" />
+            <ListRow
+              icon="microphone-question"
+              title="Mic test"
+              supporting="Records a few sentences with your headphones and with the phone, to compare"
               onPress={() => router.push('/developer')}
             />
           </>

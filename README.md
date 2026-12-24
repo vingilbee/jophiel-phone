@@ -62,6 +62,18 @@ An older build still runs; the call button just stays hidden (no audio module).
 - **Settings → Developer** (dev builds only): mic meter, the echo test for the S21 (step 4.2b),
   live VAD tuning and the echo fallbacks. Tuning is saved on the phone; **Copy** puts it on the
   clipboard as JSON.
+- **Mic test** (Settings → Developer, release builds too): five sentences recorded with the headphones' mic several
+  ways (as on a call, effects off, other mic sources) and with the phone's, as 16 kHz WAVs with `mic_test.json` in
+  the app's external files, `mic_test/` (`MicTest.kt`). Only the newest test, deletable there, never uploaded. Pull it with
+  `adb pull /sdcard/Android/data/com.jophiel.app/files/mic_test`. **With her voice** does it as a call goes: one open
+  mic, her last reply (or a buzz) before each sentence, then a long quiet and one more sentence: the AirPods without
+  the silent track below (the control, first so nothing before it helps: its mic should go dead), with it, and the
+  phone's mic with it.
+- **The mic stays awake** (`SilentOutput.kt`): on the S21 the mic gave only exact zeros from 3.0 s after her voice
+  ended until she spoke again, most likely because Android puts an idle output to sleep after 3 s. So a silent
+  voice-call track plays for as long as the mic is open (muted too; not while a phone call or another app has the
+  audio). Under it, `DeadMicWatch.kt` reopens a mic that gives 1 s of exact zeros while she isn't playing, at any point
+  in the call, then after 3, 6, 12, 24 and every 30 s if it stays dead.
 - **Lines during a call** (live guidance, the audio half): `session.sayLine` plays a line fetched
   ahead (`src/voice/lines.ts`) on its own native track. A `now` line cuts in: her reply is held and
   goes on from the same word, and what you're saying keeps being recorded. A `soon` line waits for a
@@ -79,7 +91,7 @@ An older build still runs; the call button just stays hidden (no audio module).
   speech probability; also when a mic open 3 s or more is closed with no clip. In the backend's `var/stt.jsonl`.
 - **Typing during a call** mutes the mic until you unmute it. The reply is spoken, also when you've unmuted
   meanwhile and aren't talking. Stop names the reply it's about.
-- A clip with no words in it shows "Didn't catch that" for 4 s, on screen only.
+- A clip with no words in it shows "Didn't catch that" for 4 s.
 
 ## Live guidance
 

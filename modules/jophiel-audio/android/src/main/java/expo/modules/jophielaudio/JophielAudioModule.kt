@@ -27,10 +27,13 @@ import android.os.Process
 import android.os.SystemClock
 import android.util.Base64
 import android.util.Log
+import expo.modules.kotlin.Promise
 import expo.modules.kotlin.exception.CodedException
 import expo.modules.kotlin.exception.Exceptions
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
+import org.json.JSONObject
+import java.io.File
 import java.util.ArrayDeque
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
@@ -49,17 +52,6 @@ private const val FRAME_SAMPLES = 320
 
 /** Output level is measured over blocks of this long, keyed by their frame position. */
 private const val LEVEL_BLOCK_MS = 20
-
-/**
- * Seen on the S21 with AirPods: after her reply ends, the Bluetooth mic can stay at exact digital
- * zeros for good. AirPods also send exact zeros whenever you're quiet, so zeros alone prove
- * nothing; only right after she stops playing does this many all-zero frames in a row (1 s) get
- * the mic restarted, once per reply.
- */
-private const val DEAD_MIC_FRAMES = 50
-
-/** At most one dead-mic restart this often, so a mic that's really gone can't loop. */
-private const val DEAD_MIC_RETRY_MS = 3_000L
 
 /** Queue empty, audio still unplayed and the head not moving for this long: pad with silence. */
 private const val STALL_PAD_AFTER_MS = 150L
@@ -85,8 +77,9 @@ private const val LINE_STALL_MS = 2_000L
  *
  * JS owns all the logic (VAD, barge-in, segments, jitter cushion); this module only moves audio and
  * reports clocks and levels. Which mic listens is the user's choice (MicChoice) and what Android really uses is
- * reported. Positions are in frames of the current playback track, counted from
- * when it was created; `stopPlayback` releases the track, so the next reply starts again from 0.
+ * reported. While the mic is open a silent track keeps the output awake (SilentOutput), and a mic that goes
+ * dead all the same is reopened (DeadMicWatch). Positions are in frames of the current playback track, counted
+ * from when it was created; `stopPlayback` releases the track, so the next reply starts again from 0.
  */
 class JophielAudioModule : Module() {
   private val lock = ReentrantLock()
@@ -108,12 +101,13 @@ class JophielAudioModule : Module() {
   private var scoStarted = false
 
   /** Phase 5: set when a call or another app took the audio, so its return can be reported. */
-  private var focusLost = false
+  @Volatile private var focusLost = false
 
   private val focusListener = AudioManager.OnAudioFocusChangeListener { change ->
     // A call or another app took the audio. Ducking (a notification sound) is not a reason to stop.
     if (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
       focusLost = true
+      lock.withLock { silence.stop() }
       emit("onInterrupted", Bundle().apply { putString("reason", "focus_lost") })
     } else if (change == AudioManager.AUDIOFOCUS_GAIN && focusLost) {
       focusLost = false
@@ -139,7 +133,11 @@ class JophielAudioModule : Module() {
   /** Set when the speech model's memory of earlier audio should go (unmuted); the capture thread clears it. */
   @Volatile private var speechReset = false
 
-  private var lastMicRestart = 0L
+  /** Runs while the mic is open, muted or not: an output that falls asleep takes the mic with it. */
+  private val silence = SilentOutput()
+
+  /** The safety net under it: when to reopen a mic that went dead all the same. */
+  private val deadMic = DeadMicWatch()
 
   /** Which mic was asked for, and what Android made of it. */
   private val mic = MicChoice()
@@ -150,6 +148,15 @@ class JophielAudioModule : Module() {
 
   private val routingListener = AudioRouting.OnRoutingChangedListener { lookAtMicSoon() }
   private val micLook = Runnable { lookAtMic() }
+
+  /** The Mic test (Developer screen) has the mic: it and a call never run together. */
+  @Volatile private var micTestOn = false
+
+  @Volatile private var micTestStop = false
+
+  /** Her voice in the Mic test, and the test's recorder session: it plays on it, as a reply plays on the call's. */
+  private var micTestVoice: Pair<ByteArray, Int>? = null
+  private var micTestSession: Int? = null
 
   // ---- Playback ----
 
@@ -225,6 +232,7 @@ class JophielAudioModule : Module() {
       "onCallAction",
       "onCallEnded",
       "onCallServiceState",
+      "onMicTest",
     )
 
     OnCreate {
@@ -384,6 +392,38 @@ class JophielAudioModule : Module() {
       return@Function lock.withLock { recorder?.routedDevice?.let { MicChoice.name(it.type) } ?: input }
     }
 
+    /**
+     * The Mic test: `sentences` recorded several ways (see MicTest), outside a call. Progress comes as
+     * `onMicTest`; resolves with the notes (JSON text), or null if it was stopped.
+     */
+    AsyncFunction("runMicTest") { sentences: List<String>, quietMs: Int, sentenceMs: Int, promise: Promise ->
+      runMicTestInternal("plain", null, MicTest.plainScript(quietMs, sentenceMs, sentences.size), sentences, promise)
+    }
+
+    /** The Mic test as a call: `her` (16-bit mono PCM) plays before each sentence, on the same open mic. */
+    AsyncFunction("runCallMicTest") { sentences: List<String>, quietMs: Int, sentenceMs: Int, waitMs: Int, her: ByteArray, sampleRate: Int, promise: Promise ->
+      if (her.size < 2 || sampleRate <= 0) throw CodedException("ERR_MIC_TEST", "There's nothing to play.", null)
+      // Up to three seconds more than the clip: a Bluetooth output starts late.
+      val herMs = (her.size / 2 * 1000L / sampleRate).toInt() + 3_000
+      runMicTestInternal("call", her to sampleRate, MicTest.callScript(quietMs, sentenceMs, sentences.size, herMs, waitMs), sentences, promise)
+    }
+
+    /** Stop the Mic test; what it recorded so far is deleted. */
+    Function("stopMicTest") {
+      micTestStop = true
+    }
+
+    /** The newest Mic test's notes (JSON text), or null with none. */
+    Function("savedMicTest") {
+      return@Function micTestFolder()?.let { File(it, MicTest.NOTES) }?.takeIf { !micTestOn && it.isFile }?.readText()
+    }
+
+    /** Deletes the recordings. False if some are left (or a test is running). */
+    Function("deleteMicTest") {
+      val folder = micTestFolder()
+      return@Function !micTestOn && (folder == null || !folder.exists() || folder.deleteRecursively())
+    }
+
     /** Stop capture and playback and give the audio mode and focus back. */
     Function("endSession") {
       stopCaptureInternal()
@@ -396,6 +436,7 @@ class JophielAudioModule : Module() {
     }
 
     OnDestroy {
+      micTestStop = true
       // The call lives in JS; with JS gone (reload, process ending) nothing is left to own it.
       if (VoiceCallService.listener === callListener) VoiceCallService.listener = null
       try {
@@ -481,7 +522,7 @@ class JophielAudioModule : Module() {
 
   /** Called with the lock held: once neither capture nor playback is running, give everything back. */
   private fun endSessionIfIdle() {
-    if (!sessionActive || recorder != null || track != null || lineTrack != null) return
+    if (!sessionActive || recorder != null || track != null || lineTrack != null || micTestOn) return
     val manager = audioManager
     sessionActive = false
     try {
@@ -525,11 +566,10 @@ class JophielAudioModule : Module() {
       hadMic = recorder != null
     }
     if (hadMic) {
-      val wasMuted = muted
       stopCaptureInternal()
+      deadMic.reset()
       try {
-        startCaptureInternal()
-        muted = wasMuted
+        startCaptureInternal(reopen = true)
       } catch (e: Exception) {
         Log.w(TAG, "mic restart after focus failed", e)
         lock.withLock { endSessionIfIdle() }
@@ -649,13 +689,15 @@ class JophielAudioModule : Module() {
   // ---------------------------------------------------------------------------------------------
   // Capture
 
+  /** `reopen`: the same call goes on with a new recorder, muted if it was. */
   @SuppressLint("MissingPermission")
-  private fun startCaptureInternal(): Int {
+  private fun startCaptureInternal(reopen: Boolean = false): Int {
     if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
       throw CodedException("ERR_MIC_PERMISSION", "Microphone permission denied.", null)
     }
     lock.withLock {
       if (recorder != null) return CAPTURE_RATE
+      if (micTestOn) throw CodedException("ERR_MIC_START", "The Mic test is using the microphone.", null)
       beginSessionLocked()
       val minBuffer = AudioRecord.getMinBufferSize(CAPTURE_RATE, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
       val bufferBytes = max(minBuffer, FRAME_SAMPLES * 2 * 8)
@@ -695,7 +737,12 @@ class JophielAudioModule : Module() {
         throw CodedException("ERR_MIC_START", "Could not start the microphone.", null)
       }
       recorder = record
-      muted = false
+      if (!reopen) {
+        muted = false
+        deadMic.reset()
+      }
+      // Not over a phone call or another app; regainSession comes back here.
+      if (!focusLost) silence.start(record.audioSessionId)
       val generation = ++captureGeneration
       readerThread = Thread({ readLoop(record, generation) }, "jophiel-audio-capture").also { it.start() }
     }
@@ -728,11 +775,10 @@ class JophielAudioModule : Module() {
     Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
     val frame = ShortArray(FRAME_SAMPLES)
     val bytes = ByteArray(FRAME_SAMPLES * 2)
-    var zeroFrames = 0
     var zeroWhilePlaying = 0
-    var playing = false
-    // Armed when her playback ends; disarmed by real sound or by the one restart.
-    var armed = false
+    // For the log: how long this mic has been open, and how much of that was real sound.
+    var frames = 0
+    var soundFrames = 0
     // A new mic: the speech model starts from nothing.
     SpeechDetector.current()?.reset()
     while (captureGeneration == generation) {
@@ -751,7 +797,7 @@ class JophielAudioModule : Module() {
         if (read == 0) SystemClock.sleep(2)
         filled += read
       }
-      // Dead-mic watchdog (see DEAD_MIC_FRAMES). Counted even when muted: the mic is still open.
+      // Dead-mic watchdog (DeadMicWatch). Counted even when muted: the mic is still open.
       var allZero = true
       for (i in 0 until FRAME_SAMPLES) {
         if (frame[i].toInt() != 0) {
@@ -759,23 +805,20 @@ class JophielAudioModule : Module() {
           break
         }
       }
-      val nowPlaying = herVoicePlaying()
-      if (playing && !nowPlaying) {
-        armed = true
-        zeroFrames = 0
-      }
-      playing = nowPlaying
+      val playing = herVoicePlaying()
+      frames++
       if (!allZero) {
+        if (soundFrames++ == 0) Log.i(TAG, "mic: first sound ${frames * 20} ms after opening (route=$route)")
         if (zeroWhilePlaying > 0) Log.i(TAG, "mic: ${zeroWhilePlaying * 20} ms of exact silence while she played (route=$route)")
-        zeroFrames = 0
         zeroWhilePlaying = 0
-        armed = false
-      } else if (nowPlaying) {
+      } else if (playing == true) {
         // Her voice is playing: some Bluetooth headsets mute their mic meanwhile.
         zeroWhilePlaying++
-      } else if (armed && ++zeroFrames >= DEAD_MIC_FRAMES) {
-        armed = false
-        zeroFrames = 0
+      }
+      // Paused for a phone call or another app: Android itself silences the mic then.
+      val away = focusLost && muted
+      if (!away && deadMic.frame(allZero, playing)) {
+        Log.w(TAG, "mic: exact silence; open for ${frames * 20} ms, ${soundFrames * 20} ms of it sound")
         mainHandler.post { restartDeadMic(generation) }
       }
       if (muted) continue
@@ -809,10 +852,10 @@ class JophielAudioModule : Module() {
 
   /**
    * From the capture thread, which must never wait on the lock (stopCapture holds it while joining
-   * that thread): if the lock is busy, count it as playing, which only delays the watchdog.
+   * that thread): null when the lock is busy.
    */
-  private fun herVoicePlaying(): Boolean {
-    if (!lock.tryLock()) return true
+  private fun herVoicePlaying(): Boolean? {
+    if (!lock.tryLock()) return null
     try {
       return lineTrack != null || (track != null && !playbackIdleLocked())
     } finally {
@@ -829,15 +872,10 @@ class JophielAudioModule : Module() {
   /** The mic went dead (exact zeros): close it and open it again, same session. */
   private fun restartDeadMic(generation: Int) {
     if (captureGeneration != generation) return
-    val now = SystemClock.uptimeMillis()
-    if (now - lastMicRestart < DEAD_MIC_RETRY_MS) return
-    lastMicRestart = now
-    Log.w(TAG, "mic: exact silence for ${DEAD_MIC_FRAMES * 20} ms (route=$route), restarting it")
-    val wasMuted = muted
+    Log.w(TAG, "mic: reopening it (route=$route, silent output on=${silence.on})")
     stopCaptureInternal()
     try {
-      startCaptureInternal()
-      muted = wasMuted
+      startCaptureInternal(reopen = true)
     } catch (e: Exception) {
       Log.w(TAG, "mic restart failed", e)
       lock.withLock { endSessionIfIdle() }
@@ -845,11 +883,118 @@ class JophielAudioModule : Module() {
     }
   }
 
+  // ---------------------------------------------------------------------------------------------
+  // Mic test
+
+  private fun micTestFolder(): File? = context.getExternalFilesDir(null)?.let { File(it, MicTest.FOLDER) }
+
+  private fun runMicTestInternal(kind: String, her: Pair<ByteArray, Int>?, script: List<MicTest.Part>, sentences: List<String>, promise: Promise) {
+    if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+      throw CodedException("ERR_MIC_PERMISSION", "Microphone permission denied.", null)
+    }
+    val folder = micTestFolder() ?: throw CodedException("ERR_MIC_TEST", "No place to keep the recordings.", null)
+    val previous: String
+    lock.withLock {
+      if (recorder != null || track != null || lineTrack != null || micTestOn) {
+        throw CodedException("ERR_MIC_TEST", "End the voice call first.", null)
+      }
+      previous = mic.choice
+      beginSessionLocked()
+      micTestStop = false
+      micTestVoice = her
+      micTestOn = true
+    }
+    val unprocessed = audioManager.getProperty(AudioManager.PROPERTY_SUPPORT_AUDIO_SOURCE_UNPROCESSED) == "true"
+    Thread({
+      Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
+      var notes: JSONObject? = null
+      var problem: Exception? = null
+      try {
+        if (headphones() == null) throw IllegalStateException("No headphones with a microphone are connected.")
+        val steps = if (her == null) MicTest.steps(unprocessed) else MicTest.callSteps()
+        notes = MicTest.run(folder, kind, steps, sentences, script, micTestHost)
+      } catch (e: Exception) {
+        if (e !is MicTest.Cancelled) {
+          Log.w(TAG, "mic test failed", e)
+          problem = e
+        }
+        // Half a test is no test.
+        folder.deleteRecursively()
+      }
+      lock.withLock {
+        micTestOn = false
+        micTestVoice = null
+        mic.choose(previous)
+        endSessionIfIdle()
+      }
+      if (problem != null) promise.reject("ERR_MIC_TEST", problem.message ?: "The Mic test failed.", problem)
+      else promise.resolve(notes?.toString())
+    }, "jophiel-mic-test").start()
+  }
+
+  private fun headphones(): AudioDeviceInfo? =
+    audioManager.getDevices(AudioManager.GET_DEVICES_INPUTS).firstOrNull {
+      it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+        it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET || it.type == AudioDeviceInfo.TYPE_USB_HEADSET
+    }
+
+  /** Routes each step exactly as a call would (the same MicChoice and routing). */
+  private val micTestHost = object : MicTest.Host {
+    override fun route(record: AudioRecord, step: MicTest.Step) = lock.withLock {
+      micTestSession = record.audioSessionId
+      mic.choose(if (step.phoneMic) "phone" else "auto")
+      applyRouteLocked()
+      askForMicLocked(record)
+    }
+
+    override fun insist(record: AudioRecord, step: MicTest.Step) = lock.withLock {
+      if (step.phoneMic) record.routedDevice?.let { mic.settled(it.type) } else mic.choose("headset")
+      applyRouteLocked()
+      askForMicLocked(record)
+    }
+
+    override fun startSilence(record: AudioRecord): Boolean = lock.withLock {
+      if (!focusLost) silence.start(record.audioSessionId)
+      silence.on
+    }
+
+    override fun silenceOn() = silence.on
+
+    override fun startHer() {
+      val (pcm, rate) = micTestVoice ?: throw IllegalStateException("no voice to play")
+      if (enqueueInternal(pcm, rate, rate / 10) < 0) throw IllegalStateException("her voice did not play")
+    }
+
+    override fun herTalking() = lock.withLock { track != null && !playbackIdleLocked() }
+
+    override fun stepDone() = lock.withLock {
+      silence.stop()
+      releaseTrackLocked()
+      micTestSession = null
+    }
+
+    override fun output() = lock.withLock { route }
+
+    override fun cancelled() = micTestStop || focusLost
+
+    override fun progress(step: MicTest.Step, index: Int, total: Int, cue: Int?) = emit(
+      "onMicTest",
+      Bundle().apply {
+        putString("key", step.key)
+        putInt("index", index)
+        putInt("total", total)
+        // Absent while the mic settles; -1 in the quiet before the first sentence.
+        if (cue != null) putInt("cue", cue)
+      },
+    )
+  }
+
   private fun stopCaptureInternal() {
     lock.withLock {
       val record = recorder ?: return
       captureGeneration++
       recorder = null
+      silence.stop()
       mainHandler.removeCallbacks(micLook)
       record.removeOnRoutingChangedListener(routingListener)
       try {
@@ -942,35 +1087,8 @@ class JophielAudioModule : Module() {
 
   /** Called with the lock held. A streaming voice-call track on the recorder's session, or null. */
   private fun buildTrackLocked(sampleRate: Int): AudioTrack? {
-    val attributes = AudioAttributes.Builder()
-      .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
-      .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-      .build()
-    val format = AudioFormat.Builder()
-      .setSampleRate(sampleRate)
-      .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-      .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-      .build()
-    val minBuffer = AudioTrack.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
     // At least 100 ms of room, so the writer thread can be late now and then without a gap.
-    val bufferBytes = max(minBuffer * 2, sampleRate / 10 * 2)
-    val builder = AudioTrack.Builder()
-      .setAudioAttributes(attributes)
-      .setAudioFormat(format)
-      .setTransferMode(AudioTrack.MODE_STREAM)
-      .setBufferSizeInBytes(bufferBytes)
-    // Same session as the recorder: the echo canceller gets her voice as its reference.
-    recorder?.audioSessionId?.let { builder.setSessionId(it) }
-    val created = try {
-      builder.build()
-    } catch (e: Exception) {
-      Log.w(TAG, "AudioTrack build failed", e)
-      null
-    }
-    if (created == null || created.state != AudioTrack.STATE_INITIALIZED) {
-      created?.release()
-      return null
-    }
+    val created = buildVoiceTrack(sampleRate, recorder?.audioSessionId ?: micTestSession, 100) ?: return null
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
       // Start as soon as 20 ms is buffered, not when the whole buffer is full.
       try {

@@ -1,4 +1,4 @@
-import JophielAudio, { type AudioInput, type AudioRoute, type CallAction, type MicChoice } from '../../modules/jophiel-audio'
+import JophielAudio, { type AudioInput, type AudioRoute, type CallAction, type MicChoice, type MicTestProgress } from '../../modules/jophiel-audio'
 import { startNativeCapture, type CaptureFrame, type MicCapture } from './capture'
 import { createLinePlayer, type LinePlayer } from './lines'
 import { createPcmPlayer, type PcmPlayer } from './player'
@@ -94,7 +94,41 @@ export function onInputChanged(listener: (input: AudioInput, refused: boolean) =
   return JophielAudio ? JophielAudio.addListener('onInputChanged', (event) => listener(event.input, event.refused)) : noSubscription
 }
 
-export type { CallAction }
+export type { CallAction, MicTestProgress }
+
+/** This build has the Mic test (Developer screen). */
+export const micTestAvailable = typeof JophielAudio?.runMicTest === 'function'
+
+/** Records the test; the notes as JSON text, or null if it was stopped. Rejects with the reason. With `call`, she talks before each sentence. */
+export async function runMicTest(
+  sentences: string[],
+  { quietMs, sentenceMs, call }: { quietMs: number; sentenceMs: number; call?: { waitMs: number; her: Int16Array; sampleRate: number } },
+  onProgress: (progress: MicTestProgress) => void,
+) {
+  const audio = native()
+  const subscription = audio.addListener('onMicTest', onProgress)
+  try {
+    if (call) {
+      const her = new Uint8Array(call.her.buffer, call.her.byteOffset, call.her.byteLength)
+      return (await audio.runCallMicTest?.(sentences, quietMs, sentenceMs, call.waitMs, her, call.sampleRate)) ?? null
+    }
+    return (await audio.runMicTest?.(sentences, quietMs, sentenceMs)) ?? null
+  } finally {
+    subscription.remove()
+  }
+}
+
+export function stopMicTest() {
+  JophielAudio?.stopMicTest?.()
+}
+
+export function savedMicTest(): string | null {
+  return JophielAudio?.savedMicTest?.() ?? null
+}
+
+export function deleteMicTest(): boolean {
+  return JophielAudio?.deleteMicTest?.() ?? false
+}
 
 /** Phase 5: the audio came back after a phone call; the mic is open again. */
 export function onFocusRegained(listener: () => void) {

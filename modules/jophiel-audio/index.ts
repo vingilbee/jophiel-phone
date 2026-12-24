@@ -46,6 +46,15 @@ export type JophielAudioEvents = {
    * it stopped (`false`). `startCallService` only submits the request; this is the answer.
    */
   onCallServiceState: (event: { running: boolean }) => void
+  /** The Mic test moved on: which recording, and the sentence to say (absent: the mic settles; -1: stay quiet; -2: she's talking). */
+  onMicTest: (event: MicTestProgress) => void
+}
+
+export interface MicTestProgress {
+  key: string
+  index: number
+  total: number
+  cue?: number
 }
 
 export type CallAction = 'interrupt' | 'talk' | 'mute' | 'unmute' | 'end' | 'button'
@@ -85,6 +94,16 @@ declare class JophielAudioModule extends NativeModule<JophielAudioEvents> {
   setMicrophone?(choice: MicChoice): void
   /** The mic really in use now. Missing in an older build. */
   input?(): AudioInput
+  /**
+   * The Mic test (MicTest.kt), outside a call: the sentences recorded several ways into the app's external
+   * files. Resolves with its notes as JSON text, or null if stopped. Missing in an older build.
+   */
+  runMicTest?(sentences: string[], quietMs: number, sentenceMs: number): Promise<string | null>
+  /** The same as a call goes: `her` plays before each sentence on one open mic. Missing in an older build. */
+  runCallMicTest?(sentences: string[], quietMs: number, sentenceMs: number, waitMs: number, her: Uint8Array, sampleRate: number): Promise<string | null>
+  stopMicTest?(): void
+  savedMicTest?(): string | null
+  deleteMicTest?(): boolean
   /** Stops capture and playback and gives the audio mode and focus back to Android. */
   endSession(): void
   /** Phase 5: fires `onTimer({ id })` once after `ms`, also with the app in the background. */
