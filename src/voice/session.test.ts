@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, mock, test } from 'bun:test'
 import * as React from 'react'
 import type { ClientFrame, ServerFrame } from '@/chat/frames'
 import { VoiceChannel } from '@/chat/voice'
+import { cueLine } from './cues'
+import { createLinePlayer } from './lines'
 
 /**
  * The call itself (useVoiceSession) with the real voice channel, on a fake mic, player, clock and server.
@@ -49,13 +51,14 @@ mock.module('@react-native-async-storage/async-storage', () => ({
 let now = 0
 let timers: { at: number; run: () => void; id: number }[] = []
 let ids = 0
-mock.module('./timers', () => ({
-  setTimeout: (run: () => void, ms = 0) => {
-    timers.push({ at: now + ms, run, id: ++ids })
-    return ids
-  },
-  clearTimeout: (id: number) => (timers = timers.filter((timer) => timer.id !== id)),
-}))
+const fakeSetTimeout = (run: () => void, ms = 0) => {
+  timers.push({ at: now + ms, run, id: ++ids })
+  return ids
+}
+const fakeClearTimeout = (id: unknown) => {
+  timers = timers.filter((timer) => timer.id !== id)
+}
+mock.module('./timers', () => ({ setTimeout: fakeSetTimeout, clearTimeout: fakeClearTimeout }))
 const settle = async () => {
   for (let i = 0; i < 12; i++) await Promise.resolve()
 }
@@ -76,10 +79,25 @@ const finishPlaying = async () => {
   drained.splice(0).forEach((done) => done())
   await settle()
 }
+// The two sounds: what played, and the end of the one playing.
+let cues: Int16Array[] = []
+let cueToken = 0
+let cueEnded: (event: { token: number; playedFrames: number }) => void = () => {}
+const cueDone = () => cueEnded({ token: cueToken, playedFrames: 1e9 })
 const none = () => ({ remove() {} })
 mock.module('./audio', () => ({
   audioAvailable: true,
-  createLines: () => null,
+  createLines: (events: Parameters<typeof createLinePlayer>[1]) =>
+    createLinePlayer(
+      {
+        playLine: (pcm) => (cues.push(new Int16Array(pcm.buffer, pcm.byteOffset, pcm.byteLength / 2)), ++cueToken),
+        stopLine: () => 0,
+        lineLevel: () => 0,
+        onLineEnded: (listener) => ((cueEnded = listener), { remove() {} }),
+        clock: { setTimeout: fakeSetTimeout, clearTimeout: fakeClearTimeout },
+      },
+      events,
+    ),
   createPlayer: () => ({
     enqueue: (pcm: Int16Array) => ((queued += pcm.length), 0),
     stop: () => {
@@ -123,6 +141,7 @@ function call() {
   timers = []
   queued = 0
   drained = []
+  cues = []
   const sent: ClientFrame[] = []
   const audio: number[] = []
   const channel = new VoiceChannel({
@@ -152,6 +171,7 @@ function call() {
       return render()
     },
     from: (frame: ServerFrame) => channel.handleFrame(frame),
+    close: () => channel.handleClose(),
     sound: (samples = 2400) => channel.handleBinary(new Int16Array(samples).buffer),
     /** `ms` of mic audio; samples are numbered by frame, so what was sent can be placed in time. */
     mic: async (ms: number, speech: number, rms = speech > 0.5 ? 0.05 : 0.01) => {
@@ -293,5 +313,71 @@ describe('what is sent while listening', () => {
     expect(c.audio[0]).toBeLessThanOrEqual(101)
     await c.mic(500, 0.05)
     expect(c.of('voice_end')[0]?.mic?.speech_ms).toBeGreaterThanOrEqual(580)
+  })
+})
+
+describe('the sounds that say whether it reached her', () => {
+  const sentSound = cueLine('sent').pcm
+  const againSound = cueLine('again').pcm
+
+  /** You said something and stopped; the turn it became. */
+  async function said() {
+    const c = await live()
+    await c.mic(1000, 0.9)
+    await c.mic(800, 0.05)
+    return { c, turn: c.of('voice_end')[0]?.turn_id as string }
+  }
+  const ack = (turn: string) => ({ type: 'ack', turn_id: turn, user_message_id: 'm1', conversation_id: 'c1' }) as ServerFrame
+
+  test('up once it is saved, not when it is only recorded; once per message', async () => {
+    const { c, turn } = await said()
+    expect(cues).toEqual([])
+    c.from(ack(turn))
+    c.from(ack(turn))
+    expect(cues).toEqual([sentSound])
+    cueDone()
+    // Her reply follows as always, and its end adds no sound.
+    c.from({ type: 'token', turn_id: turn, content: 'Hi' })
+    c.from({ type: 'audio_start', turn_id: turn, sample_rate: 24000 })
+    c.sound()
+    c.from({ type: 'audio_end', turn_id: turn })
+    c.from({ type: 'done', turn_id: turn })
+    await finishPlaying()
+    expect(c.session.state).toBe('listening')
+    expect(cues).toHaveLength(1)
+  })
+
+  test('down when no words were understood, and the mic listens again', async () => {
+    const { c, turn } = await said()
+    c.from({ type: 'done', turn_id: turn, no_words: true })
+    await settle()
+    expect(cues).toEqual([againSound])
+    expect(c.session.state).toBe('listening')
+  })
+
+  test('down when it could not be transcribed', async () => {
+    const { c } = await said()
+    c.from({ type: 'error', detail: "Couldn't transcribe that." } as ServerFrame)
+    await settle()
+    expect(cues).toEqual([againSound])
+  })
+
+  test('the connection drops: down only if what you said was not saved', async () => {
+    const { c } = await said()
+    c.close()
+    expect(cues).toEqual([againSound])
+
+    const saved = await said()
+    saved.c.from(ack(saved.turn))
+    cueDone()
+    saved.c.close()
+    expect(cues).toEqual([sentSound])
+  })
+
+  test('a typed message makes no sound', async () => {
+    const c = await live()
+    c.session.pauseForText()
+    c.from(ack('typed'))
+    expect(cues).toEqual([])
   })
 })

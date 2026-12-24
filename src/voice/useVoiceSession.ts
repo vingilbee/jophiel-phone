@@ -19,6 +19,7 @@
  *  - Live guidance (marked "Phone, lines:"): lines said at their moment (./lines), over whatever the
  *    call is doing. They change no state here; only the mic is told her voice is in the room.
  *  - Audio is sent only from when you start talking (./micGate), not the wait before it (marked "Phone, gate:").
+ *  - Two short sounds say whether what you said reached her (./cues, marked "Phone, cues:").
  *  - What the mic measured goes with each clip, numbers only (./micMeter); which mic listens is a setting.
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
@@ -41,6 +42,7 @@ import {
   type AudioInput,
   type AudioRoute,
 } from './audio'
+import { cueLine, type Cue } from './cues'
 import { CAPTURE_SAMPLE_RATE, type MicCapture } from './capture'
 import type { Floor, LinePlayer, SpokenLine } from './lines'
 import { createMicGate } from './micGate'
@@ -170,6 +172,8 @@ export interface VoiceSession {
   handleDisconnect: () => void
   /** Her hands acted on this phone during the pending turn: restart its no-answer wait. Wire to onWorking. */
   handleWorking: () => void
+  /** Phone, cues: what you said is saved as a message to her. Wire to onSent. */
+  handleSent: () => void
   /**
    * Phone, lines: say a line whose moment has come (./lines). False if it was already given, there's
    * no call, or this build can't play lines.
@@ -252,6 +256,8 @@ export function useVoiceSession(opts: Options): VoiceSession {
   const ringRef = useRef<PcmRingBuffer | null>(null)
   // Phone, lines: the line player.
   const linesRef = useRef<LinePlayer | null>(null)
+  // Phone, cues: the utterance being waited on is saved on the server.
+  const sentRef = useRef(false)
   // Phone, gate: what of the mic is sent; and what it measured, for the server's record.
   const micGateRef = useRef(createMicGate())
   const micMeterRef = useRef(createMicMeter())
@@ -433,6 +439,11 @@ export function useVoiceSession(opts: Options): VoiceSession {
     setMissed(next)
   }, [])
 
+  /** Phone, cues: heard without looking at the screen: she has it, or say it again. */
+  const playCue = useCallback((cue: Cue) => {
+    linesRef.current?.say(cueLine(cue))
+  }, [])
+
   /** Open an utterance; its audio goes to the server from when you start talking. */
   const beginUtterance = useCallback(() => {
     if (mutedRef.current) {
@@ -464,6 +475,7 @@ export function useVoiceSession(opts: Options): VoiceSession {
   ) => {
     clearTimer()
     setPhase('thinking')
+    sentRef.current = false
     audioArrivedRef.current = false
     // Safety net: if nothing at all comes back, don't think forever. Give up on the turn (fencing
     // any late reply), say so, and listen again.
@@ -482,6 +494,7 @@ export function useVoiceSession(opts: Options): VoiceSession {
         return
       }
       epochRef.current += 1
+      if (!audioArrivedRef.current) playCue('again')
       const { conversationId, socket } = optsRef.current
       if (mutedRef.current) {
         socket.cancelVoice()
@@ -533,7 +546,10 @@ export function useVoiceSession(opts: Options): VoiceSession {
       // coming, so don't sit out the 4s grace window.
       if (!result.reply.trim() && !audioArrivedRef.current) {
         reportLatency('no_audio')
-        if (result.noWords) showMissed(true)
+        if (result.noWords) {
+          showMissed(true)
+          playCue('again')
+        }
         if (stateRef.current === 'thinking') beginUtterance()
         return
       }
@@ -541,6 +557,7 @@ export function useVoiceSession(opts: Options): VoiceSession {
       if (epochRef.current !== epoch) return
       reportLatency('error')
       setError(e instanceof Error ? e.message : 'Voice turn failed.')
+      playCue('again')
       if (stateRef.current === 'thinking') beginUtterance()
       return
     }
@@ -562,7 +579,7 @@ export function useVoiceSession(opts: Options): VoiceSession {
         }
       }, AUDIO_GRACE_MS)
     }
-  }, [beginUtterance, clearAudioGraceTimer, clearTimer, enterListening, reportLatency, setPhase, showMissed])
+  }, [beginUtterance, clearAudioGraceTimer, clearTimer, enterListening, playCue, reportLatency, setPhase, showMissed])
 
   /** Close the utterance, run the turn, then re-arm for a follow-up. */
   const finishUtterance = useCallback(() => {
@@ -1019,6 +1036,9 @@ export function useVoiceSession(opts: Options): VoiceSession {
    */
   const handleDisconnect = useCallback(() => {
     if (stateRef.current === 'off') return
+    // Phone, cues: what you were saying, or had said but the server hadn't saved, is lost.
+    const talking = stateRef.current === 'listening' && speechDetectedRef.current
+    const lost = talking || (stateRef.current === 'thinking' && !sentRef.current)
     clearHold()
     epochRef.current += 1
     clearTimer()
@@ -1028,8 +1048,9 @@ export function useVoiceSession(opts: Options): VoiceSession {
     vadEndRef.current = null
     setReconnecting(true)
     setPhase('idle')
+    if (lost) playCue('again')
     armOfflineTimer()
-  }, [armOfflineTimer, clearAudioGraceTimer, clearHold, clearTimer, setPhase, setReconnecting])
+  }, [armOfflineTimer, clearAudioGraceTimer, clearHold, clearTimer, playCue, setPhase, setReconnecting])
 
   const pushToTalk = useCallback(() => {
     if (stateRef.current === 'idle') beginUtterance()
@@ -1155,6 +1176,11 @@ export function useVoiceSession(opts: Options): VoiceSession {
   const handleWorking = useCallback(() => {
     rearmNoAnswerRef.current?.()
   }, [])
+
+  const handleSent = useCallback(() => {
+    sentRef.current = true
+    playCue('sent')
+  }, [playCue])
 
   const yieldToEvent = useCallback(() => {
     if (holdRef.current) {
@@ -1355,6 +1381,7 @@ export function useVoiceSession(opts: Options): VoiceSession {
     beginUnpromptedSpeech,
     yieldToEvent,
     handleWorking,
+    handleSent,
     handleAudio,
     handleAudioEnd,
     handleBargeResolved: resolveHold,

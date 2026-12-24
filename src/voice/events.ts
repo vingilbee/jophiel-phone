@@ -25,5 +25,6 @@ export function voiceEvents(session: () => VoiceSession): VoiceEvents {
     onReplyInterrupted: () => session().yieldToEvent(),
     onDisconnect: () => session().handleDisconnect(),
     onWorking: () => session().handleWorking(),
+    onSent: () => session().handleSent(),
   }
 }

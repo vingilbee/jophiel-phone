@@ -41,6 +41,8 @@ export interface VoiceEvents {
   onDisconnect?: () => void
   /** Her hands acted on this phone while a voice reply is pending: she's working, not stuck. */
   onWorking?: () => void
+  /** What you just said is saved on the server as a message to her. Once per utterance. */
+  onSent?: () => void
 }
 
 /** What the channel needs from the connection. */
@@ -63,6 +65,7 @@ interface Pending {
   buffer: string
   conversationId: string | null
   turnId: string
+  sent?: boolean
 }
 
 export class VoiceChannel {
@@ -201,6 +204,10 @@ export class VoiceChannel {
         return true
       case 'ack':
         pending.conversationId = frame.conversation_id
+        if (!pending.sent) {
+          pending.sent = true
+          this.events.onSent?.()
+        }
         return true
       case 'token':
         pending.buffer += frame.content

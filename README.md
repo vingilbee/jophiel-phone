@@ -92,6 +92,10 @@ An older build still runs; the call button just stays hidden (no audio module).
 - **Typing during a call** mutes the mic until you unmute it. The reply is spoken, also when you've unmuted
   meanwhile and aren't talking. Stop names the reply it's about.
 - A clip with no words in it shows "Didn't catch that" for 4 s.
+- **Sounds, for when you can't look** (`src/voice/cues.ts`): two notes going up once the server has saved what you said
+  as a message; two lower notes going down when it was lost (no words understood, an error, no answer, the connection
+  dropped before it was saved): say it again. Neither: the mic never took it for speech. They play as lines, so never
+  over either of you.
 
 ## Live guidance
 
