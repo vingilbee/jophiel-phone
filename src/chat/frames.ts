@@ -25,9 +25,35 @@ export interface StoredMessage {
   heard_chars?: number | null
   /**
    * Phase 7: `phone_activity` is a quiet line in the conversation ("Opened Maps → Kemang Village",
-   * "Used your location once"), not a message bubble. Absent: a message.
+   * "Used your location once"), not a message bubble. `trip`: a Maps trip she guides, one entry
+   * that opens to its lines. Absent: a message.
    */
-  kind?: 'message' | 'phone_activity' | null
+  kind?: 'message' | 'phone_activity' | 'trip' | null
+  /** Kind `trip`. */
+  trip?: Trip | null
+}
+
+/** A line that reached you on a trip she guided. */
+export interface TripLine {
+  id: string
+  /** The wording that was said. */
+  text: string
+  /** `maps`: Maps' own instruction, read in her voice while hers wasn't ready. */
+  source: 'her' | 'maps'
+  /** `notified`: shown with a buzz, no call was on. */
+  status: 'played' | 'cut' | 'notified'
+  /** Cut off: characters of `text` you heard. */
+  heard_chars: number | null
+  at: string
+}
+
+export interface Trip {
+  /** She's guiding it now. */
+  on: boolean
+  started_at: string
+  ended_at: string | null
+  /** In the order they reached you. */
+  lines: TripLine[]
 }
 
 /**
@@ -66,7 +92,8 @@ export type ServerFrame =
   | { type: 'nudge_end' }
   | { type: 'reply_interrupted'; reason: string }
   | { type: 'state'; awareness: unknown }
-  | { type: 'done'; turn_id?: string; status?: MessageStatus }
+  /** `no_words`: the utterance had nothing understandable in it. */
+  | { type: 'done'; turn_id?: string; status?: MessageStatus; no_words?: boolean }
   | { type: 'stopped'; turn_id?: string; status?: MessageStatus }
   | { type: 'error'; turn_id?: string; detail: string }
   | { type: 'transcript'; turn_id?: string; content: string }
@@ -92,12 +119,16 @@ export type ServerFrame =
       /** A late answer: this replaces the text of the line already shown with this id ("sent, no answer yet"). */
       replaces?: boolean
     }
+  /** Live guidance: the trip's entry in the chat, whole each time (it began, a line reached you, it ended). */
+  | { type: 'trip'; conversation_id: string; message_id: string; text: string; created_at: string; trip: Trip }
+  /** Live guidance: the trip she's guiding changed; the phone reads it again (src/guidance). */
+  | { type: 'guidance'; trip_id: string; revision: number }
 
 const HANDLED = new Set([
   'meta', 'history', 'ack', 'seen', 'token', 'sticker', 'nudge_start', 'nudge_token', 'nudge_sticker',
   'nudge_end', 'reply_interrupted', 'state', 'done', 'stopped', 'error',
   'transcript', 'audio_start', 'audio_segment', 'audio_end', 'barge_resolved',
-  'phone_action', 'phone_activity',
+  'phone_action', 'phone_activity', 'trip', 'guidance',
 ])
 
 /** Parse a text frame; frames the phone doesn't handle (thought, subagent…) give null. */
@@ -144,6 +175,7 @@ export const PHONE_FIELDS = [
   'navigation',
   'messages_on',
   'control_on',
+  'says_lines',
 ] as const
 
 export type PhoneField = (typeof PHONE_FIELDS)[number]
@@ -172,6 +204,8 @@ export interface PhoneState {
   messages_on: boolean | null
   /** Phase 9: the master switch and Phone control both on (false wipes her short-term screen memory). */
   control_on: boolean | null
+  /** Live guidance: this build can say the lines she writes for a trip. */
+  says_lines: boolean | null
 }
 
 export interface MediaState {
@@ -189,6 +223,8 @@ export interface NavigationState {
   next_step: string
   distance_text: string | null
   eta_text: string | null
+  /** Steps in a row in these same words right before this one; left out when there were none. */
+  step_repeat?: number
 }
 
 /**
@@ -230,6 +266,27 @@ export interface SenseFrame {
   phone?: PhoneStateReport
 }
 
+/**
+ * What the mic heard while an utterance was open (src/voice/micMeter.ts): numbers only, never audio or
+ * words. Levels are RMS, 0-1. The server writes it beside the clip's transcription record.
+ */
+export interface MicReport {
+  /** The input Android really used, and where her voice comes out. */
+  device?: string
+  route?: string
+  /** Settings → Voice → Microphone on calls. */
+  choice?: 'auto' | 'phone' | 'headset'
+  /** What decided there was speech. */
+  detector?: 'model' | 'loudness'
+  listened_ms?: number
+  speech_ms?: number
+  speech_level?: number
+  noise_level?: number
+  peak_level?: number
+  speech_prob?: number
+  peak_prob?: number
+}
+
 export type VoiceFrame =
   | { type: 'voice_start'; conversation_id: string | null; turn_id: string; sample_rate: number }
   | {
@@ -242,8 +299,8 @@ export type VoiceFrame =
     }
   | { type: 'voice_interrupt_commit'; turn_id: string }
   | { type: 'voice_heard'; turn_id: string; heard_chars: number }
-  | { type: 'voice_end'; turn_id: string | null }
-  | { type: 'voice_cancel' }
+  | { type: 'voice_end'; turn_id: string | null; mic?: MicReport }
+  | { type: 'voice_cancel'; mic?: MicReport }
   | ({ type: 'voice_latency'; turn_id: string } & VoiceLatencyReport)
 
 export type ClientFrame =

@@ -5,11 +5,13 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { AppState } from 'react-native'
 import { fetchCapabilities } from '@/api/auth'
 import { useChat } from '@/chat/ChatProvider'
+import type { MicReport } from '@/chat/frames'
+import { setGuidanceVoice } from '@/guidance'
 import { batteryPermission, microphonePermission, requestMicrophonePermission, showsBatteryStep } from '@/setup/permissions'
 import { getSettings, updateSettings, useSettings } from '@/settings/store'
-import { audioAvailable, onCallAction, onCallServiceState, startCallService, stopCallService, updateCallNotification } from './audio'
+import { audioAvailable, onCallAction, onCallServiceState, setMicrophone, startCallService, stopCallService, updateCallNotification } from './audio'
 import { callNotificationAction, callNotificationText } from './callNotification'
-import { addReplyAudio, beginReplyClip } from './replyClip'
+import { voiceEvents } from './events'
 import { loadTuning } from './tuning'
 import { useVoiceSession, type VoiceSession } from './useVoiceSession'
 
@@ -53,22 +55,27 @@ export function VoiceProvider({ children }: { children: ReactNode }) {
     void loadTuning()
   }, [])
 
+  // Also reaches a call in progress; the native side keeps it for the next one.
+  useEffect(() => setMicrophone(settings.callMic), [settings.callMic])
+
   const session = useVoiceSession({
     conversationId: chat.state.conversationId,
     connected: voiceReady,
     keepInBackground: settings.keepListeningInBackground && service !== 'failed',
+    micChoice: settings.callMic,
     onHeard: markHeard,
     socket: useMemo(
       () => ({
         startVoice: (id: string | null, rate: number) => channel.startVoice(id, rate),
         sendAudio: (pcm: Int16Array) => channel.sendAudio(pcm),
-        endVoice: (id: string | null) => channel.endVoice(id),
-        cancelVoice: () => channel.cancelVoice(),
+        endVoice: (id: string | null, mic?: MicReport) => channel.endVoice(id, mic),
+        cancelVoice: (mic?: MicReport) => channel.cancelVoice(mic),
+        silenceAudio: () => channel.silenceAudio(),
         leave: () => channel.leave(),
         interruptVoiceStart: (id: string | null, rate: number) => channel.interruptVoiceStart(id, rate),
         holdVoice: (id: string | null, rate: number) => channel.holdVoice(id, rate),
         commitHold: () => channel.commitHold(),
-        endHold: () => channel.endHold(),
+        endHold: (mic?: MicReport) => channel.endHold(mic),
         resumeHold: () => channel.resumeHold(),
         stopHold: () => channel.stopHold(),
         adoptHold: (id: string | null) => channel.adoptHold(id),
@@ -83,26 +90,7 @@ export function VoiceProvider({ children }: { children: ReactNode }) {
   const sessionRef = useRef(session)
   sessionRef.current = session
   useEffect(() => {
-    channel.events = {
-      onAudioStart: (rate, unprompted) => {
-        if (sessionRef.current.state === 'off') return
-        beginReplyClip(rate)
-        // A reply to a message typed during the call arrives while idle, like her own: the same bookkeeping,
-        // or playback ends with the call stuck on speaking.
-        if (unprompted || sessionRef.current.state === 'idle') sessionRef.current.beginUnpromptedSpeech()
-      },
-      onAudio: (pcm, rate) => {
-        if (sessionRef.current.state === 'off') return
-        addReplyAudio(pcm)
-        sessionRef.current.handleAudio(pcm, rate)
-      },
-      onAudioEnd: () => sessionRef.current.handleAudioEnd(),
-      onAudioSegment: (segment, start, end) => sessionRef.current.handleAudioSegment(segment, start, end),
-      onBargeResolved: (action) => sessionRef.current.handleBargeResolved(action),
-      onReplyInterrupted: () => sessionRef.current.yieldToEvent(),
-      onDisconnect: () => sessionRef.current.handleDisconnect(),
-      onWorking: () => sessionRef.current.handleWorking(),
-    }
+    channel.events = voiceEvents(() => sessionRef.current)
     return () => {
       channel.events = {}
     }
@@ -119,6 +107,16 @@ export function VoiceProvider({ children }: { children: ReactNode }) {
       voiceState: session.state,
     })
   }, [session.state, session.muted, session.pausedForCall, live, setVoiceSense])
+
+  // Live guidance: during a call (muted too) her lines for the trip are said; otherwise, and while a
+  // phone call has the audio, they're shown.
+  const { sayLine } = session
+  const saysLines = live && !session.pausedForCall
+  useEffect(() => {
+    if (!saysLines) return
+    setGuidanceVoice(sayLine)
+    return () => setGuidanceVoice(null)
+  }, [saysLines, sayLine])
 
   // The screen stays on during a call.
   useEffect(() => {

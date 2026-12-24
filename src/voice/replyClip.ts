@@ -46,3 +46,20 @@ export function replyClip(): { sampleRate: number; pcm: Int16Array } | null {
   }
   return { sampleRate: stored.sampleRate, pcm }
 }
+
+/** The clip's first words: cut at the quietest moment 1.2 to 2.6 s in, so not in the middle of one. */
+export function openingOf(pcm: Int16Array, sampleRate: number): Int16Array {
+  const block = Math.max(1, Math.round(sampleRate * 0.04))
+  const last = Math.min(pcm.length, Math.round(sampleRate * 2.6))
+  let cut = last
+  let quietest = Infinity
+  for (let at = Math.round(sampleRate * 1.2); at + block <= last; at += block) {
+    let sum = 0
+    for (let i = at; i < at + block; i++) sum += Math.abs(pcm[i] as number)
+    if (sum < quietest) {
+      quietest = sum
+      cut = at + block
+    }
+  }
+  return pcm.slice(0, cut)
+}

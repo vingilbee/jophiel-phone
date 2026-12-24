@@ -17,4 +17,6 @@ android {
 dependencies {
   // Silero VAD (SpeechDetector): speech probability per 32 ms, so noise doesn't count as talking.
   implementation 'com.microsoft.onnxruntime:onnxruntime-android:1.32.0'
+
+  testImplementation 'junit:junit:4.13.2'
 }

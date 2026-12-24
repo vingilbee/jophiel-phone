@@ -1,12 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
 import { ActivityIndicator, Image, Pressable, ScrollView, StyleSheet, TextInput, View, type TextInputInstance } from 'react-native'
 import Animated, { FadeIn, FadeOut } from 'react-native-reanimated'
-import { timeLabel } from '@/chat/format'
+import { linesLabel, timeLabel } from '@/chat/format'
+import { serverTime, type Trip, type TripLine } from '@/chat/frames'
 import type { QueuedPhoto } from '@/chat/model'
 import { dropPhoto, MAX_PHOTOS, photoFromBefore, pickPhotos, takePhoto, type PickOutcome } from '@/photos/native'
 import { bannerText, type ConnectionPhase } from '@/connection/state'
 import { radius, space, type, useColors } from '@/theme'
+import { heardCut } from '@/voice/heardText'
 import { AppText } from './AppText'
+import { withAlpha } from './Bubble'
 import { Button, Icon, IconButton } from './Controls'
 import { JophielMark } from './Marks'
 
@@ -45,6 +48,74 @@ export function ActivityLine({ text, at }: { text: string; at: string }) {
 }
 
 /** She picked your message up and is thinking: her ✦ breathes where her reply will appear. */
+/**
+ * Live guidance: a trip she guides, one quiet entry where it began. It opens to the lines that
+ * reached you; Maps' own instructions are marked as Maps', never as hers.
+ */
+export function TripEntry({ text, at, trip }: { text: string; at: string; trip: Trip }) {
+  const colors = useColors()
+  const [open, setOpen] = useState(false)
+  const empty = trip.lines.length === 0
+  const ended = trip.ended_at ? timeLabel(serverTime(trip.ended_at)) : null
+  const time = ended && ended !== timeLabel(at) ? `${timeLabel(at)}–${ended}` : timeLabel(at)
+  const summary = `${text} · ${linesLabel(trip)}`
+  return (
+    <View>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`${summary}, ${time}`}
+        accessibilityState={{ expanded: open && !empty, disabled: empty }}
+        disabled={empty}
+        onPress={() => setOpen((was) => !was)}
+        android_ripple={{ color: colors.ripple }}
+        style={[styles.activity, styles.trip]}
+      >
+        <Icon name="navigation-variant-outline" size={14} color={trip.on ? colors.primary : colors.onSurfaceVariant} />
+        <AppText role="labelMedium" color="onSurfaceVariant" style={styles.activityText} numberOfLines={2}>
+          {summary}
+        </AppText>
+        <AppText role="labelSmall" color="onSurfaceVariant">
+          {time}
+        </AppText>
+        {empty ? null : <Icon name={open ? 'chevron-up' : 'chevron-down'} size={16} color={colors.onSurfaceVariant} />}
+      </Pressable>
+      {open && !empty ? (
+        <View style={[styles.tripLines, { borderLeftColor: colors.outlineVariant }]}>
+          {trip.lines.map((line) => (
+            <TripLineRow key={line.id} line={line} />
+          ))}
+        </View>
+      ) : null}
+    </View>
+  )
+}
+
+function TripLineRow({ line }: { line: TripLine }) {
+  const colors = useColors()
+  const cut = line.status === 'cut' ? heardCut(line.text, line.heard_chars ?? 0) : line.text.length
+  const notes = [
+    line.source === 'maps' ? 'Google Maps' : null,
+    line.status === 'notified' ? 'notification' : line.status === 'cut' ? 'cut off' : null,
+    timeLabel(serverTime(line.at)),
+  ].filter((note) => note !== null)
+  return (
+    <View accessible accessibilityLabel={`${line.text}, ${notes.join(', ')}`}>
+      <AppText role="bodyMedium">
+        {line.text.slice(0, cut)}
+        {/* Written, but never heard: faded, as in her bubbles. */}
+        {cut < line.text.length ? (
+          <AppText role="bodyMedium" style={{ color: withAlpha(colors.onSurface, 0.4) }}>
+            {line.text.slice(cut)}
+          </AppText>
+        ) : null}
+      </AppText>
+      <AppText role="labelSmall" color="onSurfaceVariant">
+        {notes.join(' · ')}
+      </AppText>
+    </View>
+  )
+}
+
 export function ThinkingRow() {
   return (
     <Animated.View
@@ -253,6 +324,8 @@ const styles = StyleSheet.create({
     paddingVertical: space.sm,
   },
   activityText: { flexShrink: 1, textAlign: 'center' },
+  trip: { minHeight: 48 },
+  tripLines: { marginHorizontal: space.xl, marginBottom: space.sm, paddingLeft: space.md, borderLeftWidth: 1, gap: space.sm },
   thinking: { paddingHorizontal: space.sm, paddingTop: space.md, flexDirection: 'row' },
   banner: {
     flexDirection: 'row',

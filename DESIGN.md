@@ -51,6 +51,10 @@ sizes are sp and scale with the system font size. Monospace only for code in her
 - **Activity line** (phase 7): something she did on the phone ("Opened Maps → Kemang Village",
   "Used your location once"): centered, no pill (the date has one), a 14dp phone icon, labelMedium
   in onSurfaceVariant and the time. Breaks bubble runs.
+- **Trip entry** (live guidance): an activity line with a navigation icon (terracotta while she guides),
+  "Guided your trip · 4 lines", its times and a chevron; 48dp to tap. It opens to the lines on a hairline
+  rail, bodyMedium with a labelSmall note ("Google Maps", "notification", "cut off", the time); what you
+  didn't hear is faded, as in her bubbles.
 - **Composer:** a pill field and a 48dp round button: send (filled terracotta when there's text),
   stop (tonal) while she replies and the field is empty.
 - **Connection banner:** under the app bar; "Reconnecting…" (tonal) after 2 s, then after 15 s the

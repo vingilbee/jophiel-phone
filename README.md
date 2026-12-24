@@ -62,6 +62,63 @@ An older build still runs; the call button just stays hidden (no audio module).
 - **Settings → Developer** (dev builds only): mic meter, the echo test for the S21 (step 4.2b),
   live VAD tuning and the echo fallbacks. Tuning is saved on the phone; **Copy** puts it on the
   clipboard as JSON.
+- **Mic test** (Settings → Developer, release builds too): five sentences recorded with the headphones' mic several
+  ways (as on a call, effects off, other mic sources) and with the phone's, as 16 kHz WAVs with `mic_test.json` in
+  the app's external files, `mic_test/` (`MicTest.kt`). Only the newest test, deletable there, never uploaded. Pull it with
+  `adb pull /sdcard/Android/data/com.jophiel.app/files/mic_test`. **With her voice** does it as a call goes: one open
+  mic, her last reply (or a buzz) before each sentence, then a long quiet and one more sentence: the AirPods without
+  the silent track below (the control, first so nothing before it helps: its mic should go dead), with it, and the
+  phone's mic with it.
+- **The mic stays awake** (`SilentOutput.kt`): on the S21 the mic gave only exact zeros from 3.0 s after her voice
+  ended until she spoke again, most likely because Android puts an idle output to sleep after 3 s. So a silent
+  voice-call track plays for as long as the mic is open (muted too; not while a phone call or another app has the
+  audio). Under it, `DeadMicWatch.kt` reopens a mic that gives 1 s of exact zeros while she isn't playing, at any point
+  in the call, then after 3, 6, 12, 24 and every 30 s if it stays dead.
+- **Lines during a call** (live guidance, the audio half): `session.sayLine` plays a line fetched
+  ahead (`src/voice/lines.ts`) on its own native track. A `now` line cuts in: her reply is held and
+  goes on from the same word, and what you're saying keeps being recorded. A `soon` line waits for a
+  pause and is dropped if `stillWanted` says no. `onOutcome` says whether
+  it played, how much was heard and who it cut in on. `cutIn` is her wording for when it cuts in. The
+  Developer screen's **Lines during a call** plays a stand-in line, 8 s after you press. Needs a build
+  with this module.
+- **What is sent:** nothing until you talk (`src/voice/micGate.ts`), then from 1.5 s before the speech model's
+  onset: in noise as loud as you it's sure only a word or two late. 150 ms when you talk over her or right after
+  one of her lines, so she never hears herself as you.
+- **Microphone on calls** (Settings → Voice): Automatic, This phone or Headset (`MicChoice.kt`). "This phone" keeps
+  her voice in the headphones; if Android goes on using the headset's mic, her voice moves to the speaker. The call
+  view shows what's really in use.
+- **What the mic heard** goes with each clip as numbers (`src/voice/micMeter.ts`): the mic in use, loudness, noise,
+  speech probability; also when a mic open 3 s or more is closed with no clip. In the backend's `var/stt.jsonl`.
+- **Typing during a call** mutes the mic until you unmute it. The reply is spoken, also when you've unmuted
+  meanwhile and aren't talking. Stop names the reply it's about.
+- A clip with no words in it shows "Didn't catch that" for 4 s.
+- **Sounds, for when you can't look** (`src/voice/cues.ts`): two notes going up once the server has saved what you said
+  as a message; two lower notes going down when it was lost (no words understood, an error, no answer, the connection
+  dropped before it was saved): say it again. Neither: the mic never took it for speech. They play as lines, so never
+  over either of you.
+
+## Live guidance
+
+She guides a Google Maps trip with lines written ahead; the phone says each at its distance. Contract:
+`../app/backend/app/services/guidance.py`.
+
+- **When** is native (`modules/jophiel-notifications`: `GuidanceLogic.kt` decides, `Guidance.kt` does the
+  rest), beside the listener that reads Maps' notification, so it goes on with the app closed. It
+  reads the trip on a `guidance` frame or push, at each new step and 3 s after, and every 20 s.
+- **How far**: Maps' own distance. For the last stretch (about 35 to 50 m on foot) Maps shows none: then the last
+  one less the metres walked since, by its progress bar's count, else at walking pace.
+- **Maps' own words** are given only for a step that has been on show 2 s without a break: during a reroute Maps
+  flips between steps. Her own lines don't wait.
+- **On a call** (muted too) `src/guidance` fetches the audio ahead and says the line. **With no call**,
+  or if JS doesn't answer in 1.5 s, it's a notification with a buzz (channel "Directions").
+- **Which step**: Maps' words, and for two steps in a row in the same words the distance: suddenly further than
+  a point you were close to, or Maps' metre count 15 m past it, for 2 s. The backend hears of it as
+  `navigation.step_repeat`.
+- **In the chat** a trip is one entry where it began (`TripEntry`), opening to the lines that reached you.
+- What became of each line is kept on the phone until the backend has it.
+- `trip_distances.csv` (`adb pull /sdcard/Android/data/com.jophiel.app/files/trip_distances.csv`): each
+  update of Maps' notification in numbers, never a street.
+- Needs a backend that knows `says_lines`: an older one refuses the whole `sense` frame.
 
 ## Release build (real phone over Tailscale)
 
@@ -92,7 +149,7 @@ off (it stripped WorkManager's constructor and crashed the app on launch).
 | `bun start` | Metro for the dev build |
 | `bun run typecheck` | `tsc --noEmit` |
 | `bun run lint` | oxlint |
-| `bun test src` | unit tests (store/merge, queue, ticks, backoff, markdown, notification grouping, voice frames/fencing, VAD, player) |
+| `bun test src` | unit tests (store/merge, queue, ticks, backoff, markdown, notification grouping, voice frames/fencing, VAD, player, lines, mic gate, the call itself, guidance) |
 | `bun run gen:api` | regenerate `src/api/types.gen.ts` from the backend's `/openapi.json` |
 
 ## Layout

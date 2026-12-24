@@ -18,6 +18,8 @@ export interface PhoneSettings {
   lastConnectedAt: string | null
   /** Phase 5: a voice call keeps going when you leave the app or lock the screen. */
   keepListeningInBackground: boolean
+  /** Which mic a call listens with: Android's pairing, this phone's own, or the headset's. */
+  callMic: CallMic
   /** Phase 5: the one-time battery prompt after the first background call was shown. */
   batteryPromptShown: boolean
   /** Phase 6: which phone senses she gets (Settings → Phone senses). Kept on logout. */
@@ -30,6 +32,9 @@ export interface PhoneSettings {
   actionGroups: ActionGroups
 }
 
+export const CALL_MICS = ['auto', 'phone', 'headset'] as const
+export type CallMic = (typeof CALL_MICS)[number]
+
 const KEY = 'jophiel.settings'
 
 export function defaults(): PhoneSettings {
@@ -39,6 +44,7 @@ export function defaults(): PhoneSettings {
     setupSeen: false,
     lastConnectedAt: null,
     keepListeningInBackground: true,
+    callMic: 'auto',
     batteryPromptShown: false,
     senses: defaultSwitches(),
     places: [],
@@ -88,6 +94,10 @@ export function migrate(raw: unknown): PhoneSettings {
     }
     if (key === 'places') {
       kept.places = checkPlaces(value)
+      continue
+    }
+    if (key === 'callMic') {
+      kept.callMic = CALL_MICS.find((mic) => mic === value) ?? base.callMic
       continue
     }
     const expected = base[key as keyof PhoneSettings]

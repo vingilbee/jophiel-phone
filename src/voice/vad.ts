@@ -206,6 +206,23 @@ export function createVad(
 }
 
 /**
+ * Where to start sending what you said while she was listening: well before the VAD's onset, since in noise as
+ * loud as you the speech model is sure only a word or two late. Never from before `quietFrom` (her own line was
+ * still sounding), except for the usual padding, and never before `unsentFrom`.
+ */
+export function listeningStart(
+  onset: { endPosition: number; speechMs: number; sampleRate: number },
+  lead: { leadMs: number; paddingMs: number },
+  quietFrom: number,
+  unsentFrom: number,
+): number {
+  const { endPosition, speechMs, sampleRate } = onset
+  const near = speechOnsetPosition(endPosition, speechMs, sampleRate, lead.paddingMs)
+  const far = speechOnsetPosition(endPosition, speechMs, sampleRate, lead.leadMs)
+  return Math.max(Math.min(near, Math.max(far, quietFrom)), unsentFrom)
+}
+
+/**
  * Absolute sample position where confirmed speech began, minus `paddingMs` of
  * lead-in so a soft first consonant isn't clipped. `endPosition` is the
  * capture position right after the frame that confirmed speech.

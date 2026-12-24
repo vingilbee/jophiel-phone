@@ -11,7 +11,7 @@ import type { QueuedPhoto } from '@/chat/model'
 import { AppText } from '@/components/AppText'
 import { Bubble } from '@/components/Bubble'
 import { ChatChibi } from '@/components/PhoneChibi'
-import { ActivityLine, Composer, ConnectionBanner, DateDivider, ThinkingRow } from '@/components/ChatParts'
+import { ActivityLine, Composer, ConnectionBanner, DateDivider, ThinkingRow, TripEntry } from '@/components/ChatParts'
 import { IconButton } from '@/components/Controls'
 import { JophielMark } from '@/components/Marks'
 import { Snackbar } from '@/components/Snackbar'
@@ -103,8 +103,10 @@ export default function ChatScreen() {
     [voice.live, session, chat],
   )
   const onStop = useCallback(() => {
-    if (voice.live && voice.busy) session.interrupt()
-    else chat.stop()
+    const speaking = voice.live && voice.busy
+    if (speaking) session.interrupt()
+    // Muted, the interrupt only quiets her: a reply to something typed is stopped as a chat reply.
+    if (!speaking || session.muted) chat.stop()
   }, [voice.live, voice.busy, session, chat])
 
   const onNotice = useCallback((text: string, settings?: boolean) => (settings ? setMicSnack : setSnack)(text), [])
@@ -134,6 +136,8 @@ export default function ChatScreen() {
           {row.dayDivider ? <DateDivider label={row.dayDivider} /> : null}
           {row.item.activity ? (
             <ActivityLine text={row.item.text} at={row.item.at} />
+          ) : row.item.trip ? (
+            <TripEntry text={row.item.text} at={row.item.at} trip={row.item.trip} />
           ) : (
             <Bubble row={row} token={token} highlighted={highlight === row.item.id} onCopied={onCopied} onFailedPress={onFailedPress} onPhotoPress={setPhoto} />
           )}

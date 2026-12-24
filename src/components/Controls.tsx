@@ -224,7 +224,60 @@ export function SwitchRow({ title, supporting, value, onValueChange, disabled }:
   )
 }
 
+interface ChoiceRowProps<T extends string> {
+  title: string
+  supporting?: string
+  options: { value: T; label: string }[]
+  value: T
+  onValueChange: (value: T) => void
+}
+
+/** One of a few, all in view. */
+export function ChoiceRow<T extends string>({ title, supporting, options, value, onValueChange }: ChoiceRowProps<T>) {
+  const colors = useColors()
+  return (
+    <View style={styles.choiceRow}>
+      <AppText role="bodyLarge">{title}</AppText>
+      {supporting ? (
+        <AppText role="bodyMedium" color="onSurfaceVariant">
+          {supporting}
+        </AppText>
+      ) : null}
+      <View style={styles.choices} accessibilityRole="radiogroup" accessibilityLabel={title}>
+        {options.map((option) => {
+          const chosen = option.value === value
+          return (
+            <Pressable
+              key={option.value}
+              accessibilityRole="radio"
+              accessibilityState={{ checked: chosen }}
+              accessibilityLabel={option.label}
+              onPress={() => onValueChange(option.value)}
+              android_ripple={{ color: colors.ripple, foreground: true }}
+              style={[styles.choice, { backgroundColor: chosen ? colors.primary : colors.surfaceContainerHigh }]}
+            >
+              <AppText role="labelLarge" style={{ color: chosen ? colors.onPrimary : colors.onSurface }}>
+                {option.label}
+              </AppText>
+            </Pressable>
+          )
+        })}
+      </View>
+    </View>
+  )
+}
+
 const styles = StyleSheet.create({
+  choiceRow: { paddingHorizontal: space.lg, paddingVertical: space.md, gap: space.xs },
+  choices: { flexDirection: 'row', flexWrap: 'wrap', gap: space.sm, paddingTop: space.sm },
+  choice: {
+    minHeight: 48,
+    borderRadius: radius.pill,
+    paddingHorizontal: space.lg,
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
   button: {
     minHeight: 48,
     borderRadius: radius.pill,

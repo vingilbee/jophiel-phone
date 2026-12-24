@@ -28,6 +28,8 @@ export interface ConnectionEvents {
   onSettleTurn: (turnId: string) => void
   /** Phase 7: she sent this phone an action. */
   onPhoneAction: (frame: Extract<ServerFrame, { type: 'phone_action' }>) => void
+  /** Live guidance: the trip she's guiding changed, or may have while this socket was away. */
+  onGuidance: () => void
 }
 
 export interface ConnectionSource {
@@ -145,8 +147,9 @@ export class ChatConnection {
     if (phone) this.source.phoneSent(phone, full)
   }
 
-  stopReply() {
-    this.send({ type: 'stop', conversation_id: this.source.conversationId() })
+  /** `turnId`: the reply you're stopping, so a stop that arrives late can't end a newer one. */
+  stopReply(turnId: string | null) {
+    this.send({ type: 'stop', conversation_id: this.source.conversationId(), ...(turnId ? { turn_id: turnId } : {}) })
   }
 
   /** Put the next waiting message on the wire, if it's time. Call after any queue change. */
@@ -216,6 +219,7 @@ export class ChatConnection {
       this.photos.reset()
       this.setOpen(true)
       this.sendSense()
+      this.events.onGuidance()
       this.pump()
     }
     ws.onmessage = (event) => {
@@ -229,6 +233,10 @@ export class ChatConnection {
       if (frame.type === 'phone_action') {
         this.voice.noteWorking()
         this.events.onPhoneAction(frame)
+        return
+      }
+      if (frame.type === 'guidance') {
+        this.events.onGuidance()
         return
       }
       if (frame.type === 'history') {

@@ -17,7 +17,7 @@ import { Markdown } from './Markdown'
 const AVATAR = 32
 
 /** `#RRGGBB` at `alpha` (RN reads `#RRGGBBAA`). */
-function withAlpha(hex: string, alpha: number): string {
+export function withAlpha(hex: string, alpha: number): string {
   if (!/^#[0-9a-f]{6}$/i.test(hex)) return hex
   return hex + Math.round(alpha * 255).toString(16).padStart(2, '0')
 }

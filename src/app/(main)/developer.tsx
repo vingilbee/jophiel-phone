@@ -1,4 +1,5 @@
 import * as Clipboard from 'expo-clipboard'
+import { useKeepAwake } from 'expo-keep-awake'
 import { Redirect, useRouter } from 'expo-router'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Image, ScrollView, StyleSheet, View } from 'react-native'
@@ -11,20 +12,34 @@ import { lastSeenNotification } from '@/notifications'
 import { Snackbar } from '@/components/Snackbar'
 import { microphonePermission, requestMicrophonePermission } from '@/setup/permissions'
 import { radius, space, useColors } from '@/theme'
-import { audioAvailable, createPlayer, currentRoute, startCapture, type AudioRoute } from '@/voice/audio'
+import {
+  audioAvailable,
+  createPlayer,
+  currentRoute,
+  deleteMicTest,
+  micTestAvailable,
+  runMicTest,
+  savedMicTest,
+  startCapture,
+  stopMicTest,
+  type AudioRoute,
+  type MicTestProgress,
+} from '@/voice/audio'
 import { CAPTURE_SAMPLE_RATE, type MicCapture } from '@/voice/capture'
 import { echoVerdict, sustainedLevel, testSignal, type EchoResult } from '@/voice/echoTest'
+import { cueText, HER_SECONDS, LONG_QUIET_MS, QUIET_MS as MIC_TEST_QUIET_MS, readNotes, recordingName, SENTENCE_MS, SENTENCES } from '@/voice/micTest'
 import type { PcmPlayer } from '@/voice/player'
-import { replyClip } from '@/voice/replyClip'
+import type { LineOutcome } from '@/voice/lines'
+import { openingOf, replyClip } from '@/voice/replyClip'
 import { clearTimeout as clearNativeTimeout, setTimeout as setNativeTimeout, type TimerHandle } from '@/voice/timers'
 import { DEFAULT_TUNING, frameSpeech, getTuning, resetTuning, updateTuning, useTuning, vadConfigFrom, type VoiceTuning } from '@/voice/tuning'
 import { createVad } from '@/voice/vad'
 import { useVoice } from '@/voice/VoiceProvider'
 
-/** Settings → Developer. Dev builds only: release builds never show or open it. */
+/** Settings → Developer. Release builds have only the Mic test here; the rest is for dev builds. */
 export default function DeveloperRoute() {
-  if (!__DEV__) return <Redirect href="/settings" />
-  return <DeveloperScreen />
+  if (__DEV__) return <DeveloperScreen />
+  return micTestAvailable ? <MicTestScreen /> : <Redirect href="/settings" />
 }
 
 const FRAME_MS = (320 / CAPTURE_SAMPLE_RATE) * 1000
@@ -233,6 +248,13 @@ function DeveloperScreen() {
           </View>
         </View>
 
+        {micTestAvailable ? (
+          <>
+            <SectionHeader title="Mic test" />
+            <MicTest disabled={mode !== 'off'} onResult={setSnack} />
+          </>
+        ) : null}
+
         <SectionHeader title="Echo test" />
         <View style={styles.block}>
           <AppText role="bodyMedium" color="onSurfaceVariant">
@@ -262,6 +284,9 @@ function DeveloperScreen() {
             )}
           </View>
         </View>
+
+        <SectionHeader title="Lines during a call" />
+        <LineTest onResult={setSnack} />
 
         <SectionHeader title="VAD tuning" />
         <AppText role="bodySmall" color="onSurfaceVariant" style={styles.note}>
@@ -324,6 +349,187 @@ function DeveloperScreen() {
         </View>
       </ScrollView>
       <Snackbar message={snack} onDismiss={() => setSnack(null)} />
+    </View>
+  )
+}
+
+function MicTestScreen() {
+  const colors = useColors()
+  const insets = useSafeAreaInsets()
+  const router = useRouter()
+  const [snack, setSnack] = useState<string | null>(null)
+  return (
+    <View style={[styles.screen, { backgroundColor: colors.background }]}>
+      <View style={[styles.appBar, { paddingTop: insets.top, backgroundColor: colors.surface }]}>
+        <IconButton icon="arrow-left" label="Back" onPress={() => router.back()} color={colors.onSurface} />
+        <AppText role="titleLarge" accessibilityRole="header">
+          Mic test
+        </AppText>
+      </View>
+      <ScrollView contentContainerStyle={{ paddingTop: space.lg, paddingBottom: insets.bottom + space.xl }}>
+        <MicTest onResult={setSnack} />
+      </ScrollView>
+      <Snackbar message={snack} onDismiss={() => setSnack(null)} />
+    </View>
+  )
+}
+
+/**
+ * The same sentences recorded several ways, to hear what the headphones' mic delivers in noise and what
+ * Android's processing does to it. The files stay on the phone (app files, `mic_test/`), only the newest test.
+ */
+function MicTest({ disabled, onResult }: { disabled?: boolean; onResult: (text: string) => void }) {
+  const colors = useColors()
+  const { live } = useVoice()
+  const [progress, setProgress] = useState<MicTestProgress | null>(null)
+  const [running, setRunning] = useState(false)
+  const [saved, setSaved] = useState(() => readNotes(savedMicTest()))
+  // The test ends with the screen: nothing keeps listening behind it.
+  useEffect(() => stopMicTest, [])
+
+  const start = async (asCall: boolean) => {
+    if (live) {
+      onResult('End the voice call first.')
+      return
+    }
+    if ((await microphonePermission()) !== 'granted' && (await requestMicrophonePermission()) !== 'granted') {
+      onResult('The microphone permission is off.')
+      return
+    }
+    setRunning(true)
+    try {
+      const voice = asCall ? (replyClip() ?? { sampleRate: 24000, pcm: testSignal(24000, HER_SECONDS) }) : null
+      const call = voice
+        ? { waitMs: LONG_QUIET_MS, her: voice.pcm.slice(0, voice.sampleRate * HER_SECONDS), sampleRate: voice.sampleRate }
+        : undefined
+      const notes = await runMicTest(SENTENCES, { quietMs: MIC_TEST_QUIET_MS, sentenceMs: SENTENCE_MS, call }, setProgress)
+      onResult(notes ? 'Done. The recordings are on this phone.' : 'Stopped. Nothing was kept.')
+    } catch (error) {
+      onResult(error instanceof Error ? error.message : 'The Mic test could not run.')
+    } finally {
+      setRunning(false)
+      setProgress(null)
+      setSaved(readNotes(savedMicTest()))
+    }
+  }
+
+  const remove = () => {
+    onResult(deleteMicTest() ? 'Recordings deleted.' : 'Could not delete them.')
+    setSaved(readNotes(savedMicTest()))
+  }
+
+  if (running) {
+    return (
+      <View style={styles.block}>
+        <StayAwake />
+        <AppText role="titleSmall" color="onSurfaceVariant" accessibilityLiveRegion="polite">
+          {progress ? `${progress.index + 1} of ${progress.total}: ${recordingName(progress.key)}` : 'Starting…'}
+        </AppText>
+        <View style={[styles.cue, { backgroundColor: (progress?.cue ?? -1) >= 0 ? colors.primaryContainer : colors.surfaceContainerHigh }]}>
+          <AppText role="headlineSmall" style={{ color: (progress?.cue ?? -1) >= 0 ? colors.onPrimaryContainer : colors.onSurfaceVariant }}>
+            {cueText(progress?.cue)}
+          </AppText>
+        </View>
+        <View style={styles.buttons}>
+          <Button label="Stop" variant="tonal" icon="stop" onPress={stopMicTest} />
+        </View>
+      </View>
+    )
+  }
+
+  return (
+    <View style={styles.block}>
+      <AppText role="bodyMedium" color="onSurfaceVariant">
+        Records the same five sentences several ways: your AirPods, then the phone&apos;s mic. Put the AirPods in, start the
+        noise on another device, and say each sentence when it appears. About two minutes. &quot;With her voice&quot; does it as a
+        call goes, with her talking before each sentence (about three minutes; a buzz if she hasn&apos;t spoken since the app
+        opened). There the first recording is without the fix that keeps the mic awake, to compare. The recordings stay on this phone, only the newest test.
+      </AppText>
+      {saved ? (
+        <AppText role="bodySmall" color="onSurfaceVariant">
+          {[`Last test: ${new Date(saved.startedAt).toLocaleString()}`, ...saved.recordings.map((r) => `${recordingName(r.key)}: ${r.mic} mic${r.rightMic ? '' : ' (not the one asked for)'}${r.silence === null ? '' : r.silence ? ', fix on' : ', fix off'}`)].join('\n')}
+        </AppText>
+      ) : null}
+      <View style={styles.buttons}>
+        <Button label="Start Mic test" variant="tonal" icon="microphone" onPress={() => void start(false)} disabled={disabled || live} />
+        <Button label="With her voice" variant="tonal" icon="account-voice" onPress={() => void start(true)} disabled={disabled || live} />
+        {saved ? <Button label="Delete recordings" variant="text" icon="delete-outline" onPress={remove} /> : null}
+      </View>
+    </View>
+  )
+}
+
+/** The screen stays on while the sentences are read off it. */
+function StayAwake() {
+  useKeepAwake()
+  return null
+}
+
+/** Time to go back to the chat and start talking (or ask her for something long). */
+const LINE_DELAY_MS = 8_000
+
+function lineResult({ status, heardChars, cutInOn }: LineOutcome, chars: number): string {
+  const over = cutInOn === 'user' ? ' over you' : cutInOn === 'her' ? ' over her reply' : ''
+  if (status === 'dropped') return 'Not played'
+  return status === 'played' ? `Played${over}` : `Cut off at ${Math.round((heardChars / chars) * 100)}%${over}`
+}
+
+/**
+ * Live guidance, the audio half: a stand-in line (the start of her last reply, always her own voice)
+ * said during a call. Nothing is sent to the server or shown in the chat.
+ */
+function LineTest({ onResult }: { onResult: (text: string) => void }) {
+  const { session, live } = useVoice()
+  const [last, setLast] = useState<string | null>(null)
+  const [pending, setPending] = useState(false)
+  const sayRef = useRef(session.sayLine)
+  sayRef.current = session.sayLine
+
+  // Not cleared on leaving the screen: the point is to be back in the chat when it comes.
+  const run = (when: 'soon' | 'now') => {
+    if (!replyClip()) {
+      onResult('Let her say something aloud first: the line is a piece of her last reply.')
+      return
+    }
+    setPending(true)
+    setNativeTimeout(() => {
+      const clip = replyClip()
+      if (!clip) return
+      const text = 'a stand-in line for the test'
+      console.debug(`[line] ${when} due`)
+      const given = sayRef.current({
+        id: `test-${Date.now()}`,
+        text,
+        pcm: openingOf(clip.pcm, clip.sampleRate),
+        sampleRate: clip.sampleRate,
+        when,
+        onOutcome: (outcome) => {
+          const result = `${when === 'now' ? 'Turn' : 'Heads-up'}: ${lineResult(outcome, text.length)}`
+          console.debug(`[line] ${result}`)
+          setPending(false)
+          setLast(result)
+          onResult(result)
+        },
+      })
+      if (!given) {
+        setPending(false)
+        onResult('No call, or this build can’t play lines. Rebuild the app.')
+      }
+    }, LINE_DELAY_MS)
+  }
+
+  return (
+    <View style={styles.block}>
+      <AppText role="bodyMedium" color="onSurfaceVariant">
+        {pending
+          ? 'Coming…'
+          : (last ??
+            'Start a call and let her say something first. The line comes 8 s after you press: go back to the chat and talk, or let her talk. A turn cuts in; a heads-up waits for a pause.')}
+      </AppText>
+      <View style={styles.buttons}>
+        <Button label="Turn in 8 s" variant="tonal" icon="arrow-left-top" disabled={!live || pending} onPress={() => run('now')} />
+        <Button label="Heads-up in 8 s" variant="tonal" icon="timer-outline" disabled={!live || pending} onPress={() => run('soon')} />
+      </View>
     </View>
   )
 }
@@ -675,6 +881,7 @@ const styles = StyleSheet.create({
   buttons: { flexDirection: 'row', gap: space.md, flexWrap: 'wrap' },
   footer: { paddingHorizontal: space.lg, paddingTop: space.lg, justifyContent: 'flex-end' },
   mono: { fontFamily: 'monospace', fontVariant: ['tabular-nums'] },
+  cue: { borderRadius: radius.field, padding: space.lg, minHeight: 112, justifyContent: 'center' },
   verdict: { borderRadius: radius.field, padding: space.lg, gap: space.sm },
   meterRow: { flexDirection: 'row', alignItems: 'center', gap: space.md },
   meterLabel: { width: 72 },

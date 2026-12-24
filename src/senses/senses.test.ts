@@ -467,6 +467,11 @@ describe('phase 8: now playing, the Maps trip, messages_on', () => {
       eta_text: null,
     })
     expect(checkValue('navigation', { distance_text: '300 m' })).toBeUndefined()
+    const step = { next_step: 'Turn left', distance_text: null, eta_text: null }
+    expect(checkValue('navigation', { ...step, step_repeat: 1 })).toEqual({ ...step, step_repeat: 1 })
+    expect(checkValue('navigation', { ...step, step_repeat: 0 })).toEqual(step)
+    expect(checkValue('navigation', { ...step, step_repeat: 'x' })).toEqual(step)
+    expect(changes({ navigation: { ...step, step_repeat: 1 } }, { navigation: step })).toEqual({ navigation: { ...step, step_repeat: 1 } })
     expect(checkValue('messages_on', true)).toBe(true)
     expect(groupOf('media')).toBe('notifications')
     expect(groupOf('messages_on')).toBe('notifications')
@@ -529,6 +534,14 @@ describe('phase 8: now playing, the Maps trip, messages_on', () => {
     senses.setLocal({ messages_on: false }, true)
     expect(frames.at(-1)).toMatchObject({ messages_on: false })
     expect(Object.keys(frames.at(-1) as object).sort()).toEqual(['messages_on', 'observed_at'])
+  })
+
+  test('says_lines: what this build can do, sent whole on connect and kept across a snapshot', () => {
+    expect(groupOf('says_lines')).toBeNull()
+    const senses = new PhoneSenses(fakeNative({ battery: 50 }).native, ALL_ON, () => T0)
+    senses.setLocal({ says_lines: true }, false)
+    expect(senses.report(true)).toMatchObject({ says_lines: true })
+    expect(senses.report(true)).toMatchObject({ says_lines: true })
   })
 
   test('control_on: no sense switch holds it back, and a change goes out at once', () => {

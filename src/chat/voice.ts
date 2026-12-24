@@ -11,13 +11,15 @@
  *
  * Voice turns go outside the text waiting queue: they're live, never retried.
  */
-import type { BargeAction, ClientFrame, MessageStatus, ServerFrame, VoiceLatencyReport } from './frames'
+import type { BargeAction, ClientFrame, MessageStatus, MicReport, ServerFrame, VoiceLatencyReport } from './frames'
 import { newTurnId } from './queue'
 
 export interface VoiceTurnResult {
   conversationId: string
   reply: string
   status: MessageStatus
+  /** Nothing understandable was in it: no turn was run. */
+  noWords?: boolean
 }
 
 /** Callbacks for the voice loop (src/voice/useVoiceSession.ts). */
@@ -39,6 +41,8 @@ export interface VoiceEvents {
   onDisconnect?: () => void
   /** Her hands acted on this phone while a voice reply is pending: she's working, not stuck. */
   onWorking?: () => void
+  /** What you just said is saved on the server as a message to her. Once per utterance. */
+  onSent?: () => void
 }
 
 /** What the channel needs from the connection. */
@@ -61,6 +65,7 @@ interface Pending {
   buffer: string
   conversationId: string | null
   turnId: string
+  sent?: boolean
 }
 
 export class VoiceChannel {
@@ -88,6 +93,8 @@ export class VoiceChannel {
   // The turn whose audio is playing — not the pending turn: a reply's text usually finishes (and
   // settles) while its audio is still being spoken.
   private audioTurnId: string | null = null
+  // Its audio is still being sent (`audio_start` came, `audio_end` didn't).
+  private audioOpen = false
   // The turn a finished utterance is waiting on, so turning voice off can settle it.
   private voiceReplyTurnId: string | null = null
 
@@ -140,6 +147,7 @@ export class VoiceChannel {
           (!!frame.turn_id && (this.fencedTurns.includes(frame.turn_id) || this.silencedTurns.includes(frame.turn_id)))
         if (this.dropAudio) return false
         this.audioTurnId = frame.turn_id ?? null
+        this.audioOpen = true
         this.audioRate = frame.sample_rate
         this.events.onAudioStart?.(frame.sample_rate, frame.unprompted === true)
         return false
@@ -148,6 +156,7 @@ export class VoiceChannel {
         return false
       case 'audio_end':
         if (this.dropAudio || (frame.turn_id && this.fencedTurns.includes(frame.turn_id))) return false
+        this.audioOpen = false
         this.events.onAudioEnd?.()
         return false
       case 'barge_resolved':
@@ -178,6 +187,13 @@ export class VoiceChannel {
       return false
     }
 
+    // The turn is over but its audio was never closed (the server cut it off there): no more comes, and
+    // the call must not wait on "speaking" for it.
+    if ((frame.type === 'done' || frame.type === 'stopped') && this.audioOpen && frame.turn_id && frame.turn_id === this.audioTurnId) {
+      this.audioOpen = false
+      this.events.onAudioEnd?.()
+    }
+
     const pending = this.pending
     if (!pending) return true
     const eventTurnId = 'turn_id' in frame ? frame.turn_id : undefined
@@ -188,6 +204,10 @@ export class VoiceChannel {
         return true
       case 'ack':
         pending.conversationId = frame.conversation_id
+        if (!pending.sent) {
+          pending.sent = true
+          this.events.onSent?.()
+        }
         return true
       case 'token':
         pending.buffer += frame.content
@@ -198,6 +218,7 @@ export class VoiceChannel {
           conversationId: pending.conversationId ?? '',
           reply: pending.buffer,
           status: frame.status ?? (frame.type === 'stopped' ? 'cancelled' : 'completed'),
+          ...(frame.type === 'done' && frame.no_words ? { noWords: true } : {}),
         })
         if (pending.turnId === this.voiceTurnId) this.voiceTurnId = null
         this.pending = null
@@ -220,6 +241,7 @@ export class VoiceChannel {
     const lost = [this.pending?.turnId, this.audioTurnId].filter((id): id is string => !!id)
     this.silencedTurns = [...this.silencedTurns, ...lost].slice(-16)
     this.dropAudio = true
+    this.audioOpen = false
     const pending = this.pending
     this.pending = null
     this.voiceTurnId = null
@@ -261,14 +283,14 @@ export class VoiceChannel {
   }
 
   /** Close the utterance and run the turn. Resolves when her reply's text is done. */
-  endVoice(conversationId: string | null): Promise<VoiceTurnResult> {
+  endVoice(conversationId: string | null, mic?: MicReport): Promise<VoiceTurnResult> {
     const turnId = this.voiceTurnId ?? newTurnId()
     return this.beginTurn(
       conversationId,
       () => {
         this.latencyTurnId = this.voiceTurnId
         this.voiceReplyTurnId = turnId
-        this.io.send({ type: 'voice_end', turn_id: this.voiceTurnId })
+        this.io.send({ type: 'voice_end', turn_id: this.voiceTurnId, ...(mic ? { mic } : {}) })
       },
       turnId,
     )
@@ -284,16 +306,16 @@ export class VoiceChannel {
 
   /**
    * Discard the open utterance without running a turn. A spoken turn still waiting for its reply is
-   * stopped and settled too.
+   * stopped and settled too. `mic`: what it heard, when it was open a while and no clip came of it.
    */
-  cancelVoice() {
+  cancelVoice(mic?: MicReport) {
     const pending = this.pending
     if (pending && pending.turnId === this.voiceReplyTurnId) {
       this.fenceInFlightTurn()
       this.io.send({ type: 'stop', conversation_id: pending.conversationId, turn_id: pending.turnId })
     }
     this.voiceReplyTurnId = null
-    if (!this.io.send({ type: 'voice_cancel' })) return
+    if (!this.io.send({ type: 'voice_cancel', ...(mic ? { mic } : {}) })) return
     this.voiceTurnId = null
   }
 
@@ -310,6 +332,17 @@ export class VoiceChannel {
     this.dropAudio = true
     this.io.send({ type: 'voice_cancel' })
     this.voiceTurnId = null
+  }
+
+  /**
+   * She's been cut off here: nothing more of the audio coming in now is played, whichever turn it's from
+   * (a reply to something typed isn't the pending voice turn). Its text still reaches the chat.
+   */
+  silenceAudio() {
+    if (!this.audioOpen) return
+    this.audioOpen = false
+    this.dropAudio = true
+    if (this.audioTurnId) this.silencedTurns = [...this.silencedTurns, this.audioTurnId].slice(-16)
   }
 
   /** Interrupt the reply currently streaming. */
@@ -394,10 +427,10 @@ export class VoiceChannel {
   }
 
   /** The held utterance is over: send it for a decision. */
-  endHold(): boolean {
+  endHold(mic?: MicReport): boolean {
     const held = this.held
     if (!held || !this.io.ready()) return false
-    return this.io.send({ type: 'voice_end', turn_id: held.turnId })
+    return this.io.send({ type: 'voice_end', turn_id: held.turnId, ...(mic ? { mic } : {}) })
   }
 
   /** Decision `resume`: the reply carries on as the voice turn. */
