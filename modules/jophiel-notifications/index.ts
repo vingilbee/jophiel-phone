@@ -67,6 +67,11 @@ declare class JophielNotificationsModule extends NativeModule<JophielNotificatio
   lineStarted?(id: string): void
   /** It wasn't said after all: shown if it's still for now. */
   lineUnsaid?(id: string): void
+  /** The GPS log of a test walk: on or off, and its size on this phone. */
+  gpsLog?(): { on: boolean; bytes: number }
+  setGpsLog?(on: boolean): void
+  /** False: it couldn't be deleted. */
+  deleteGpsLog?(): boolean
   lineSaid?(id: string, status: 'played' | 'cut', version: 'plain' | 'cut_in', heardChars: number, cutInOn: 'user' | 'her' | null): void
 }
 

@@ -118,6 +118,13 @@ She guides a Google Maps trip with lines written ahead; the phone says each at i
 - What became of each line is kept on the phone until the backend has it.
 - `trip_distances.csv` (`adb pull /sdcard/Android/data/com.jophiel.app/files/trip_distances.csv`): each
   update of Maps' notification in numbers, never a street.
+- **Where on the route** (`RouteTracker.kt`, `RouteFollow.kt`): on foot, with a route of Google's from the backend, the
+  phone's GPS is on (a position every 2 s) while Maps shows the trip, and each position is placed on the route's line: the
+  step, metres to its turn, metres off the line, and going with it, against it, or standing still. For now this only
+  goes to the log below; the lines are still timed by Maps. Simulated walks: `RouteFollowTest`.
+- **GPS log** (Settings → Developer → Keep a GPS log, off by default, release builds too): positions, where on the route
+  that put them and what Maps showed then, one JSON object a line. `adb pull
+  /sdcard/Android/data/com.jophiel.app/files/trip_gps.jsonl`, then delete it there. Nothing sends it; signing out deletes it.
 - Needs a backend that knows `says_lines`: an older one refuses the whole `sense` frame.
 
 ## Release build (real phone over Tailscale)

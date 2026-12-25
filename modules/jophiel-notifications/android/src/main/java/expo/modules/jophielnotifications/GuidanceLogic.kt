@@ -16,8 +16,13 @@ internal data class GuideLine(
   val ahead: Boolean = false,
 )
 
-/** `stepRepeat`: which of the steps in a row in the same words its lines are for ([GuideFollow.repeat]). */
-internal data class GuideTrip(val id: String, val revision: Int, val lines: List<GuideLine>, val stepRepeat: Int = 0)
+/**
+ * `stepRepeat`: which of the steps in a row in the same words its lines are for ([GuideFollow.repeat]).
+ * `route`: Google's route for it, on foot, to follow by GPS ([RouteTracker]).
+ */
+internal data class GuideTrip(
+  val id: String, val revision: Int, val lines: List<GuideLine>, val stepRepeat: Int = 0, val route: Route? = null,
+)
 
 /**
  * Live guidance, the decision: which line is due now, from what Maps shows on this phone and the

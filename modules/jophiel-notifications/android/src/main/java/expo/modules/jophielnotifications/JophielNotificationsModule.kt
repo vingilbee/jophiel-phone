@@ -138,6 +138,14 @@ class JophielNotificationsModule : Module() {
       Guidance.settle(context, id, status, version, heardChars, cutInOn)
     }
 
+    /** Settings → Developer: the log of a test walk (GpsLog), whether it's on and how much is in it. */
+    Function("gpsLog") { mapOf("on" to Store.gpsLog(context), "bytes" to GpsLog.bytes(context).toDouble()) }
+
+    Function("setGpsLog") { on: Boolean -> Store.setGpsLog(context, on) }
+
+    /** False when the file couldn't be deleted. */
+    Function("deleteGpsLog") { GpsLog.delete(context) }
+
     /** For Settings: access, whether the listener is bound, how many notifications she knows of, when last sent. */
     Function("status") {
       val ctx = context

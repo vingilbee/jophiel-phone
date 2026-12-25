@@ -51,7 +51,10 @@ internal object Guidance {
   private var follow = GuideFollow()
   /** What Maps showed last. */
   private var shown: Navigation? = null
-  private var voice: Voice? = null
+  @Volatile private var voice: Voice? = null
+
+  /** A call is on that says the lines. */
+  val onCall: Boolean get() = voice != null
   /** Lines JS was told are due and hasn't taken yet. */
   private val unclaimed = HashMap<String, GuideLine>()
   /** Every line given and not settled yet, for showing it after all. */
@@ -85,6 +88,7 @@ internal object Guidance {
       }
     }
     sayDue(app)
+    RouteTracker.moved(app, now, follow.repeat)
     return follow.repeat
   }
 
@@ -137,6 +141,7 @@ internal object Guidance {
     if (asked != generation) return
     failures = 0
     follow.load(trip)
+    RouteTracker.load(app, trip?.route)
     tellVoice()
     if (trip != null && follow.step != null) refreshIn(app, if (again) AGAIN_MS else POLL_MS)
     again = false
@@ -163,7 +168,28 @@ internal object Guidance {
         )
       },
       trip.optInt("step_repeat", 0),
+      trip.optJSONObject("route")?.let(::parseRoute),
     )
+  }
+
+  /** Null when it has no line to follow: the lines are said by Maps' distance all the same. */
+  private fun parseRoute(route: JSONObject): Route? = try {
+    val steps = route.getJSONArray("steps")
+    Route(
+      route.getString("id"),
+      (0 until steps.length()).map { at ->
+        val step = steps.getJSONObject(at)
+        val points = step.getJSONArray("points")
+        RouteStep(
+          step.getString("words"),
+          if (step.isNull("turn")) null else step.getString("turn"),
+          (0 until points.length()).map { p -> points.getJSONArray(p).let { LatLng(it.getDouble(0), it.getDouble(1)) } },
+        )
+      },
+    ).takeIf { it.hasLine }
+  } catch (e: Exception) {
+    Log.w(TAG, "route not read: ${e.javaClass.simpleName}")
+    null
   }
 
   // ---- Saying it ----
@@ -356,6 +382,7 @@ internal object Guidance {
     open.clear()
     failures = 0
     Store.clearOutcomes(context.applicationContext)
+    RouteTracker.reset(context)
     manager(context.applicationContext).cancel(NOTIFICATION_ID)
   }
 }

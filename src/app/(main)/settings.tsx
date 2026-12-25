@@ -353,8 +353,8 @@ export default function Settings() {
             <SectionHeader title="Developer" />
             <ListRow
               icon="microphone-question"
-              title="Mic test"
-              supporting="Records a few sentences with your headphones and with the phone, to compare"
+              title="Mic test and GPS log"
+              supporting="Records a few sentences to compare microphones; keeps a log of a guided walk"
               onPress={() => router.push('/developer')}
             />
           </>
