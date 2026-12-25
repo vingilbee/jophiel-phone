@@ -79,4 +79,42 @@ internal class RouteLeftTest : SimulatedWalks() {
     for (s in 0..60 step 2) assertNull(fix(s, 45.0))
     assertEquals(Left.OFF, (62..100 step 2).map { fix(it, 45.0 + (it - 60)) }.last())
   }
+
+  @Test
+  fun farFromTheRouteWithGoodGps_itsKnownAndLeft_notTakenForPoorGps() {
+    // As on a real walk (2026-12-25): the route begins 75 m from where they are, and they go the other way.
+    val course = made("elsewhere", 0 to 0, 0 to 150, 200 to 150)
+    val walk = (0..240).map { Moment(it, 0.0, -75 - 1.2 * it to 0.0) }
+    for (a in asked.filter { it.error <= 10 }) for (seed in seeds) {
+      val seen = seen(course, walk, a.error, seed)
+      assertTrue("${a.error}: GPS good all along", seen.all { it.second.on != null })
+      assertTrue("${a.error}: told as off it", seen.filter { it.first.s > 10 }.all { it.second.where?.onRoute == false })
+      assertTrue("${a.error}: no turn is one they come to", seen.none { it.second.on!!.coming })
+      val first = lefts(seen).first()
+      assertEquals(Left.OFF, first.second.left)
+      assertTrue("${a.error}: after ${first.first.s} s", first.first.s in 40..80)
+    }
+  }
+
+  @Test
+  fun wellBesideTheLine_gpsStaysGood_andTheStepRight() {
+    // Across a square, or on the far side of a wide street: 20 m beside it all the way.
+    val course = made("square", 0 to 0, 0 to 200, 200 to 200)
+    val walk = walk(0.0, 190.0).map { Moment(it.s, it.along, -20.0 to 0.0) }
+    for (seed in seeds) {
+      val seen = seen(course, walk, 5.0, seed)
+      assertTrue(seen.count { it.second.on != null } >= 0.98 * seen.size)
+      assertTrue(seen.count { it.second.place.step == 0 } >= 0.9 * seen.size)
+      assertTrue(lefts(seen).isEmpty())
+    }
+  }
+
+  @Test
+  fun backAtTheLine_noTurnBeforeItsKnownWhichPartOfItThatIs() {
+    val course = made("elsewhere", 0 to 0, 0 to 150, 200 to 150)
+    val away = (0..120).map { Moment(it, 0.0, 200 - 1.3 * it to 60.0) }
+    for (seed in seeds) for ((_, now) in seen(course, away, 5.0, seed)) {
+      if (now.on?.coming == true) assertTrue(now.place.sure >= RouteTrust.LEAST_SURE)
+    }
+  }
 }

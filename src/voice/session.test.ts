@@ -73,8 +73,11 @@ async function wait(ms: number) {
 
 let micFrame: (frame: { pcm: Int16Array; rms: number; speech?: number }) => void = () => {}
 let queued = 0
+let paused = false
 let drained: (() => void)[] = []
+/** What's queued is heard to its end; paused, nothing is. */
 const finishPlaying = async () => {
+  if (paused) return
   queued = 0
   drained.splice(0).forEach((done) => done())
   await settle()
@@ -102,10 +105,11 @@ mock.module('./audio', () => ({
     enqueue: (pcm: Int16Array) => ((queued += pcm.length), 0),
     stop: () => {
       queued = 0
+      paused = false
       drained.splice(0).forEach((done) => done())
     },
-    pause() {},
-    resume() {},
+    pause: () => (paused = true),
+    resume: () => (paused = false),
     beginSegment() {},
     heardTextEnd: () => null,
     waitUntilDone: () => (queued ? new Promise<void>((done) => drained.push(done)) : Promise.resolve()),
@@ -140,6 +144,7 @@ function call() {
   effects = []
   timers = []
   queued = 0
+  paused = false
   drained = []
   cues = []
   const sent: ClientFrame[] = []
@@ -379,5 +384,80 @@ describe('the sounds that say whether it reached her', () => {
     c.session.pauseForText()
     c.from(ack('typed'))
     expect(cues).toEqual([])
+  })
+})
+
+describe('a sound that turns out to be nothing', () => {
+  /** You asked something and she's thinking; her reply is on its way. */
+  async function asked() {
+    const c = await live()
+    await c.mic(1000, 0.9)
+    await c.mic(800, 0.05)
+    const turn = c.of('voice_end')[0]?.turn_id as string
+    c.from({ type: 'ack', turn_id: turn, user_message_id: 'm1', conversation_id: 'c1' } as ServerFrame)
+    cueDone()
+    expect(c.session.state).toBe('thinking')
+    return { c, turn }
+  }
+  async function noise(c: ReturnType<typeof call>) {
+    await c.mic(600, 0.9)
+    expect(c.session.holding).toBe(true)
+    await c.mic(1500, 0.05)
+  }
+  const nothing = async (c: ReturnType<typeof call>) => {
+    const held = c.of('voice_end').at(-1)?.turn_id as string
+    c.from({ type: 'barge_resolved', turn_id: held, action: 'resume' })
+    await settle()
+  }
+  const reply = (c: ReturnType<typeof call>, turn: string) => {
+    c.from({ type: 'audio_start', turn_id: turn, sample_rate: 24000 })
+    c.sound()
+  }
+  async function heard(c: ReturnType<typeof call>, turn: string) {
+    c.from({ type: 'audio_end', turn_id: turn })
+    c.from({ type: 'done', turn_id: turn })
+    await finishPlaying()
+    expect(queued).toBe(0)
+    expect(c.session.state).toBe('listening')
+  }
+
+  test('while she is thinking: the reply that comes is heard', async () => {
+    const { c, turn } = await asked()
+    await noise(c)
+    await nothing(c)
+    expect(c.session.state).toBe('thinking')
+    reply(c, turn)
+    await heard(c, turn)
+  })
+
+  test('her reply begins while the sound is being looked at: it goes on after it', async () => {
+    const { c, turn } = await asked()
+    await noise(c)
+    reply(c, turn)
+    expect(paused).toBe(true)
+    await nothing(c)
+    await heard(c, turn)
+  })
+
+  test('and nothing was said on that turn: her next words are heard', async () => {
+    const { c, turn } = await asked()
+    await noise(c)
+    c.from({ type: 'done', turn_id: turn })
+    await nothing(c)
+    expect(c.session.state).toBe('listening')
+    reply(c, 'later')
+    await heard(c, 'later')
+  })
+
+  test('muted while it is being looked at: her reply is heard all the same', async () => {
+    const { c, turn } = await asked()
+    await c.mic(600, 0.9)
+    expect(c.session.holding).toBe(true)
+    c.session.setMuted(true)
+    reply(c, turn)
+    c.from({ type: 'audio_end', turn_id: turn })
+    c.from({ type: 'done', turn_id: turn })
+    await finishPlaying()
+    expect(queued).toBe(0)
   })
 })

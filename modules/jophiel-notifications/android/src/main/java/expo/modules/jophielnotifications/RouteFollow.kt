@@ -71,6 +71,9 @@ internal class RouteFollow(route: Route) {
     private const val LEAST_ACCURACY_M = 3.0
     /** GPS errors last: fixes within this time say much the same thing, and count as one. */
     private const val SAME_ERROR_S = 6.0
+    /** Or well beside it (across a square, the far side of a wide street), this often and about this far. */
+    private const val BESIDE = 0.05
+    private const val BESIDE_M = 15.0
     /** A fix can be wrong by any distance, this often. */
     private const val JUMP = 1e-3
     /** They can be anywhere else on the route after all (a cut corner), this likely per second. */
@@ -223,11 +226,13 @@ internal class RouteFollow(route: Route) {
   private fun weigh(here: Spot, accuracyM: Double, passed: Double) {
     // Two times in three inside the radius: per direction that's the radius / 1.5.
     val spread = hypot(max(accuracyM, LEAST_ACCURACY_M) / 1.5, LINE_M)
+    val beside = hypot(spread, BESIDE_M)
     val counts = min(1.0, passed / SAME_ERROR_S)
     var sum = 0.0
     val weight = DoubleArray(cells) { c ->
-      val far = hypot(x[c] - here.x, y[c] - here.y) / spread
-      Math.pow(JUMP + (1 - JUMP) * exp(-far * far / 2), counts)
+      val far = hypot(x[c] - here.x, y[c] - here.y)
+      fun within(m: Double) = exp(-(far / m) * (far / m) / 2)
+      Math.pow(JUMP + (1 - JUMP - BESIDE) * within(spread) + BESIDE * within(beside), counts)
     }
     for (one in likely) for (c in 0 until cells) {
       one[c] *= weight[c]
@@ -278,6 +283,13 @@ internal class RouteTrust(begun: Long) {
     private const val OFF_M = 25.0
 
     fun onIt(place: Place, accuracyM: Double) = place.offM <= max(OFF_M, 2 * accuracyM)
+
+    /**
+     * How sure it is where they are, for [fix]. Away from the line no part of it is likelier than another, so [Place.sure]
+     * is low there with the best GPS: that they aren't on it is known all the same (a real walk, 2026-12-25: 16 minutes
+     * up to 400 m from the route with errors of 3 to 8 m, taken for poor GPS).
+     */
+    fun sure(place: Place, accuracyM: Double) = if (onIt(place, accuracyM)) place.sure else 1.0
   }
 
   /** Good until shown otherwise: the first position is a second or two away. */
@@ -406,7 +418,8 @@ internal class RouteLeft(private val loaded: Long, length: Double) {
     lately.addLast(Spot(at, place.alongM, place.offM))
     // Positions from before it was read are of the way before.
     if (at < loaded) return null
-    nearest = minOf(nearest, place.offM)
+    // One that may be 100 m out says nothing about how near they were.
+    if (accuracyM <= RouteTrust.WORST_ACCURACY_M) nearest = minOf(nearest, place.offM)
     if (good && place.alongM >= arrivedAt && RouteTrust.onIt(place, accuracyM)) arrived = true
     val off = good && place.offM - nearest > maxOf(OFF_M, 2 * accuracyM)
     val back = good && place.going == Going.AGAINST
@@ -475,11 +488,12 @@ internal class RouteWalk(val route: Route, loaded: Long, recent: List<Fix> = emp
   /** Null for a position older than the last one. */
   fun fix(fix: Fix): Seen? {
     val place = follow.fix(fix) ?: return null
-    val good = trust.fix(fix.at, fix.accuracyM, place.sure)
+    val good = trust.fix(fix.at, fix.accuracyM, RouteTrust.sure(place, fix.accuracyM))
     if (place.step == stepSeen) step = place.step
     stepSeen = place.step
     val left = leaving.fix(fix.at, place, fix.accuracyM, good)
-    val coming = RouteTrust.onIt(place, fix.accuracyM) && place.going != Going.AGAINST
+    // Just back at the line it isn't known which part of it that is, and a turn said then may be another one's.
+    val coming = RouteTrust.onIt(place, fix.accuracyM) && place.sure >= RouteTrust.LEAST_SURE && place.going != Going.AGAINST
     // Kept up while GPS is poor too: the way they last walked is from the positions that say so.
     val where = step?.let { sense.fix(fix.at, it, place, fix.accuracyM) }
     return Seen(

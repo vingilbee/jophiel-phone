@@ -97,6 +97,8 @@ An older build still runs; the call button just stays hidden (no audio module).
   dropped before it was saved): say it again. Neither: the mic never took it for speech. They play as lines, so never
   over either of you.
 
+- A sound that pauses her and turns out to be nothing lets her go on, also when it came before her reply's first audio.
+
 ## Live guidance
 
 She guides a Google Maps trip with lines written ahead; the phone says each at its distance. Contract:
@@ -114,15 +116,16 @@ She guides a Google Maps trip with lines written ahead; the phone says each at i
   GPS. The place report then has `left` (`off` / `against`), the backend reads another route from where they are, and the phone
   reads the trip every 3 s for 45 s, so a lost push doesn't hold it up. The new route begins with the last 30 s of positions
   (`RouteWalk`). Simulated: `RouteLeftTest`, `RouteAgainTest`.
-- **GPS too poor** (`RouteTrust`: no position within 30 m of error and placed surely for 10 s; good again after 5 s of good
-  ones) or refused: the backend is told (`PUT /api/phone/guidance/place`: route, step, `gps` or `maps`)
+- **GPS too poor** (`RouteTrust`: no position within 30 m of error for 10 s, or near the line without knowing which part of
+  it; good again after 5 s of good ones) or refused. Far from the line isn't poor GPS: they're off the route, and it's left. When it is too poor, the backend is told (`PUT /api/phone/guidance/place`: route, step, `gps` or `maps`)
   and serves the lines for the steps Maps shows until it's good again. Every other trip goes by Maps too, as below.
 - **How far, by Maps**: Maps' own distance. For the last stretch (about 35 to 50 m on foot) Maps shows none: then the last
   one less the metres walked since, by its progress bar's count, else at walking pace.
 - **Maps' own words** are given only for a step that has been on show 2 s without a break: during a reroute Maps
   flips between steps. Never for a step Maps gave no distance for, which is what "Rerouting..." is. Her own lines don't
   wait. On a trip by the route they aren't given at all.
-- **On a call** (muted too) `src/guidance` fetches the audio ahead and says the line. **With no call**,
+- **On a call** (muted too) `src/guidance` fetches the audio ahead and says the line. One due before its audio is made (a new
+  route's first line) waits up to 8 s for it, and up to 8 s more for a slow download, then it's shown. **With no call**,
   or if JS doesn't answer in 1.5 s, it's a notification with a buzz (channel "Directions").
 - **Which step**: Maps' words, and for two steps in a row in the same words the distance: suddenly further than
   a point you were close to, or Maps' metre count 15 m past it, for 2 s. The backend hears of it as

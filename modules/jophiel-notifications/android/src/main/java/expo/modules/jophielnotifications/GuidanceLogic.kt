@@ -16,6 +16,8 @@ internal data class GuideLine(
   val ahead: Boolean = false,
   /** It's for this step of the trip's route (one past the last: the destination), timed by [OnRoute] and not by Maps. */
   val routeStep: Int? = null,
+  /** Its audio is made. Just written it isn't yet: it follows within seconds, and the backend says so. */
+  val hasAudio: Boolean = true,
 )
 
 /**
@@ -55,6 +57,8 @@ internal data class OnRoute(
  * On a trip that goes by Google's route a line is for one of its steps ([GuideLine.routeStep]) and is due by where the
  * phone's own GPS has them ([placed]): within its metres of the turn, past the turn before it, and not once it's
  * behind them. The way out's is due at once, whichever way they go. Maps' steps say nothing about those.
+ *
+ * On a call a due line without audio waits up to [AUDIO_WAIT_MS] for it: handed over sooner it could only be shown.
  */
 internal class GuideFollow {
   private class Given(val line: GuideLine, val at: Turn, var metres: Double?)
@@ -103,6 +107,8 @@ internal class GuideFollow {
     /** Two turns closer than this are one place to GPS: the second's line may go this much before the first turn. */
     private const val CLOSE_M = 15.0
     private const val EARLY_M = 10.0
+    /** Made within seconds of the words; walking, this is some 10 m, so a turn's line is still in time after it. */
+    const val AUDIO_WAIT_MS = 8_000L
     /** Past a turn by this much, what's shown about it is taken away. */
     private const val GONE_M = 20.0
   }
@@ -117,6 +123,8 @@ internal class GuideFollow {
   private var place: OnRoute? = null
   /** The route's turns that had a line, by step. */
   private val turns = HashMap<Int, Turn>()
+  /** Since when a line has been due without its audio. */
+  private val silentSince = HashMap<String, Long>()
 
   /** Maps' step now, null when it shows no trip. */
   val step: String? get() = if (shown) current?.text else null
@@ -137,9 +145,10 @@ internal class GuideFollow {
 
   /**
    * In how long [due] should be asked again though Maps says nothing new (null: no need): its distance
-   * is gone, or its words are due as soon as the step has stayed.
+   * is gone, its words are due as soon as the step has stayed, or a due line waits for its audio.
    */
   fun lookIn(at: Long): Long? {
+    if (awaitingAudio) return LOOK_MS
     val here = current.takeIf { guiding && shown } ?: return null
     val left = left(at)
     val held = at - here.onShowSince >= HOLD_MS
@@ -227,6 +236,7 @@ internal class GuideFollow {
     }
     if (old?.id != next?.id || old?.route?.id != next?.route?.id) turns.clear()
     trip = next
+    silentSince.keys.retainAll(next?.lines.orEmpty().filter { !it.hasAudio }.map { it.id }.toSet())
   }
 
   // ---- The route's own steps ----
@@ -248,7 +258,7 @@ internal class GuideFollow {
     return left >= if (step == 0) -WAY_OUT_M else if (line.soon) 0.0 else -LATE_M
   }
 
-  private fun dueOnRoute(): GuideLine? {
+  private fun dueOnRoute(at: Long, onCall: Boolean): GuideLine? {
     val here = place ?: return null
     val ready = waiting.filter { line ->
       val step = line.routeStep ?: return@filter false
@@ -260,6 +270,7 @@ internal class GuideFollow {
     val line = ready.firstOrNull { !it.soon && !turn(it).nowSaid }
       ?: ready.firstOrNull { it.soon && !turn(it).soonSaid && !turn(it).nowSaid }
       ?: return null
+    if (onCall && awaits(line, at)) return null
     give(line, turn(line), toTurn(line.routeStep!!))
     return line
   }
@@ -288,10 +299,17 @@ internal class GuideFollow {
   /**
    * The line whose moment has come, given once. A distance that jumped past the line's own still
    * counts: late, but the turn is still ahead. When the turn itself is due, the heads-up is over.
+   * `onCall`: it's to be said, not shown.
    */
-  fun due(at: Long): GuideLine? = dueOnRoute() ?: dueByMaps(at)
+  fun due(at: Long, onCall: Boolean = false): GuideLine? = dueOnRoute(at, onCall) ?: dueByMaps(at, onCall)
 
-  private fun dueByMaps(at: Long): GuideLine? {
+  /** A line that's due waits for its audio: the trip is worth reading again soon. */
+  val awaitingAudio: Boolean get() = waiting.any { it.id in silentSince }
+
+  private fun awaits(line: GuideLine, at: Long) =
+    !line.hasAudio && at - silentSince.getOrPut(line.id) { at } < AUDIO_WAIT_MS
+
+  private fun dueByMaps(at: Long, onCall: Boolean): GuideLine? {
     val here = current ?: return null
     val left = left(at) ?: return null
     val mapsToo = at - here.onShowSince >= HOLD_MS && here.known != null
@@ -300,6 +318,7 @@ internal class GuideFollow {
     val line = ready.firstOrNull { !it.soon && !here.nowSaid }
       ?: ready.firstOrNull { it.soon && !here.soonSaid && !here.nowSaid }
       ?: return null
+    if (onCall && awaits(line, at)) return null
     give(line, here, measured(at))
     return line
   }

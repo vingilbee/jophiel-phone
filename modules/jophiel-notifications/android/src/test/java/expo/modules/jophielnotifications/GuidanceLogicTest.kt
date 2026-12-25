@@ -516,4 +516,43 @@ class GuidanceLogicTest {
     assertTrue(RouteTrust(1_000).look(11_000))
     assertFalse(RouteTrust(1_000).look(11_001))
   }
+
+  // ---- A line due before its audio is made ----
+
+  @Test
+  fun onACallADueLineWaitsForItsAudio_andIsThenSaid() {
+    val silent = on("out", 0).copy(hasAudio = false)
+    val follow = at(left, 50.0, byRoute(silent, on("a", 1)))
+    follow.at(0.0)
+    assertNull(follow.due(clock, onCall = true))
+    assertTrue(follow.awaitingAudio)
+    assertEquals(1_000L, follow.lookIn(clock))
+    clock += 2_000
+    follow.load(byRoute(on("out", 0), on("a", 1), revision = 2))
+    assertFalse(follow.awaitingAudio)
+    assertEquals("out", follow.due(clock, onCall = true)?.id)
+    assertNull(follow.due(clock, onCall = true))
+  }
+
+  @Test
+  fun audioThatNeverComes_theLineIsHandedOverToBeShown() {
+    val follow = at(left, 50.0, byRoute(on("out", 0).copy(hasAudio = false)))
+    follow.at(0.0)
+    assertNull(follow.due(clock, onCall = true))
+    clock += GuideFollow.AUDIO_WAIT_MS - 1
+    assertNull(follow.due(clock, onCall = true))
+    clock += 1
+    assertEquals("out", follow.due(clock, onCall = true)?.id)
+  }
+
+  @Test
+  fun withNoCallItIsShownAtOnce_andByMapsTheSameHolds() {
+    val shown = at(left, 50.0, byRoute(on("out", 0).copy(hasAudio = false)))
+    shown.at(0.0)
+    assertEquals("out", shown.due(clock)?.id)
+    val follow = at(left, 10.0, trip(line("now").copy(hasAudio = false)))
+    assertNull(follow.due(clock, onCall = true))
+    follow.load(trip(line("now"), revision = 2))
+    assertEquals("now", follow.due(clock, onCall = true)?.id)
+  }
 }

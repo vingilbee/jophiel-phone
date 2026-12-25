@@ -240,9 +240,10 @@ internal object Guidance {
     if (trip == null && shownLine != null) unshow(app)
     RouteTracker.load(app, trip?.route)
     tellVoice()
-    if (trip != null && follow.step != null) refreshIn(app, if (again || hurrying) AGAIN_MS else POLL_MS)
-    again = false
     sayDue(app)
+    // (Audio that's ready is told as well; that can be lost.)
+    if (trip != null && follow.step != null) refreshIn(app, if (again || hurrying || follow.awaitingAudio) AGAIN_MS else POLL_MS)
+    again = false
   }
 
   private fun parse(body: String): GuideTrip? {
@@ -263,6 +264,7 @@ internal object Guidance {
           raw = line.toString(),
           ahead = line.isNull("step"),
           routeStep = if (line.isNull("route_step")) null else line.getInt("route_step"),
+          hasAudio = line.getJSONArray("audio").length() > 0,
         )
       },
       trip.optInt("step_repeat", 0),
@@ -316,7 +318,7 @@ internal object Guidance {
   private fun sayDue(app: Context) {
     handler.removeCallbacksAndMessages(lookToken)
     while (true) {
-      val line = follow.due(SystemClock.elapsedRealtime()) ?: break
+      val line = follow.due(SystemClock.elapsedRealtime(), onCall) ?: break
       open[line.id] = line
       val sink = voice
       if (sink == null) {
