@@ -23,7 +23,8 @@ import java.io.File
 /**
  * This phone's GPS on the route of the trip she's guiding (PLAN_GPS_GUIDANCE.md in ../app): on while there's a route and
  * Maps shows its trip, off when either is gone. Each position is placed by [RouteFollow], and [Guidance] times her lines
- * by that; when GPS is too poor for it ([RouteTrust]) or off, it's told so. No position leaves the phone from here.
+ * by that; when GPS is too poor for it ([RouteTrust]) or off, it's told so. What the backend hears of it is where along the
+ * route they are and which way they go ([Whereabouts]). No position leaves the phone from here.
  */
 internal object RouteTracker {
   private const val EVERY_MS = 2_000L
@@ -39,6 +40,7 @@ internal object RouteTracker {
 
   private var route: Route? = null
   private var follow: RouteFollow? = null
+  private var sense: RouteSense? = null
   private var trust = RouteTrust(0)
   /** The step they were last on, and the one before it was seen again: a step counts from its second position on. */
   private var step: Int? = null
@@ -56,6 +58,7 @@ internal object RouteTracker {
     if (next?.id != route?.id) {
       route = next
       follow = next?.let { RouteFollow(it) }
+      sense = follow?.let { RouteSense(it.turnsAt) }
       trust = RouteTrust(SystemClock.elapsedRealtime())
       step = null
       stepSeen = null
@@ -129,7 +132,7 @@ internal object RouteTracker {
   @Synchronized
   private fun look(app: Context) {
     if (updates == null) return
-    if (!trust.look(SystemClock.elapsedRealtime())) tell(app, null)
+    if (!trust.look(SystemClock.elapsedRealtime())) tell(app, null, null)
     lookLater(app)
   }
 
@@ -140,16 +143,16 @@ internal object RouteTracker {
 
   /**
    * To [Guidance], from this thread's queue and never from inside its lock or this one's: each calls the other.
-   * `place` null: this phone can't tell where on the route they are.
+   * `place` null: this phone can't tell where on the route they are. `where`: the same for her to read.
    */
-  private fun tell(app: Context, place: OnRoute?) {
+  private fun tell(app: Context, place: OnRoute?, where: Whereabouts?) {
     val id = route?.id ?: return
     val at = step ?: 0
-    handler.post { Guidance.placed(app, id, at, place) }
+    handler.post { Guidance.placed(app, id, at, place, where) }
   }
 
   private fun refuse(app: Context, why: String) {
-    tell(app, null)
+    tell(app, null, null)
     if (refused == why) return
     refused = why
     Log.w(TAG, "route: no GPS ($why)")
@@ -178,13 +181,16 @@ internal object RouteTracker {
     val now = route ?: return
     val at = location.elapsedRealtimeNanos / 1_000_000
     val accuracy = location.accuracy.toDouble()
+    var where: Whereabouts? = null
     val place = follow?.fix(Fix(at, location.latitude, location.longitude, accuracy))
     if (place != null) {
       val good = trust.fix(at, accuracy, place.sure)
       if (place.step == stepSeen) step = place.step
       stepSeen = place.step
       val coming = RouteTrust.onIt(place, accuracy) && place.going != Going.AGAINST
-      tell(app, if (good) OnRoute(now.id, place.alongM, follow!!.turnsAt, coming) else null)
+      // Kept up while GPS is poor too: the way they last walked is from the positions that say so.
+      where = step?.let { sense!!.fix(at, it, place, accuracy) }
+      tell(app, if (good) OnRoute(now.id, place.alongM, follow!!.turnsAt, coming) else null, where.takeIf { good })
     }
     GpsLog.route(app, now)
     GpsLog.write(app, "fix") {
@@ -204,6 +210,9 @@ internal object RouteTracker {
         put("to_turn_m", place.toTurnM)
         put("off_m", place.offM)
         put("going", place.going?.name?.lowercase() ?: JSONObject.NULL)
+        put("walked", where?.walked?.name?.lowercase() ?: JSONObject.NULL)
+        put("still_ms", where?.stillSince?.let { at - it } ?: JSONObject.NULL)
+        put("on_route", where?.onRoute ?: JSONObject.NULL)
         put("sure", place.sure)
         put("good", trust.good)
       }

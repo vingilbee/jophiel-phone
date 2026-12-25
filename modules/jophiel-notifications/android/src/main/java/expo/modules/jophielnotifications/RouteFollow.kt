@@ -79,7 +79,7 @@ internal class RouteFollow(route: Route) {
     private const val START_TIMES = 20.0
     private const val START_M = 60.0
     /** No fix for longer than this: begin again, from wherever the next one is. */
-    private const val LOST_S = 180.0
+    const val LOST_S = 180.0
     private const val SURE = 0.8
     private const val UNSURE = 0.4
     private const val EARTH_M = 6_371_008.8
@@ -302,5 +302,100 @@ internal class RouteTrust(begun: Long) {
   fun look(at: Long): Boolean {
     if (at - lastGood > POOR_AFTER_MS) good = false
     return good
+  }
+}
+
+/**
+ * What the backend is told of where they are on the route, for her to answer "which way" with
+ * (PLAN_GPS_GUIDANCE.md, step 3): distances along the route's line, never a position.
+ */
+internal data class Whereabouts(
+  /** The position it's from (elapsed ms). */
+  val at: Long,
+  /** The step whose turn they made last (0: the way out), as her lines count it. */
+  val step: Int,
+  /** Along the route to the next step's turn, or the destination; and from this step's own. */
+  val toTurnM: Double,
+  val sinceTurnM: Double,
+  /** False once they've been further from the line than GPS explains for [RouteSense.OFF_MS]; then nothing below counts. */
+  val onRoute: Boolean,
+  val offM: Double,
+  /** What they do now; null: not known. */
+  val going: Going?,
+  /** The way they last walked, [Going.WITH] or [Going.AGAINST]: standing still, that's the way they came from. */
+  val walked: Going?,
+  /** Since when they were seen to stand still. They stopped some seconds before. */
+  val stillSince: Long?,
+  val accuracyM: Double,
+)
+
+/** Keeps what one [Place] alone doesn't say: which way they last walked, and since when they stand or are off the route. Pure. */
+internal class RouteSense(private val turnsAt: List<Double>) {
+  companion object {
+    /** One position that jumped away isn't leaving the route. */
+    const val OFF_MS = 5_000L
+  }
+
+  private var walked: Going? = null
+  private var stillSince: Long? = null
+  private var offSince: Long? = null
+  private var last: Long? = null
+
+  /** `step`: the one her lines go by, which a step has to be seen twice for ([RouteTracker]). */
+  fun fix(at: Long, step: Int, place: Place, accuracyM: Double): Whereabouts {
+    if (last.let { it != null && at - it > RouteFollow.LOST_S * 1000 }) {
+      // The follower began again, and so does this.
+      walked = null
+      stillSince = null
+      offSince = null
+    }
+    last = at
+    offSince = if (RouteTrust.onIt(place, accuracyM)) null else offSince ?: at
+    val on = offSince.let { it == null || at - it < OFF_MS }
+    if (!on) walked = null // which way they come back to it isn't known
+    else if (place.going == Going.WITH || place.going == Going.AGAINST) walked = place.going
+    stillSince = if (on && place.going == Going.STOPPED) stillSince ?: at else null
+    return Whereabouts(
+      at, step, max(0.0, turnsAt[step + 1] - place.alongM), max(0.0, place.alongM - turnsAt[step]), on, place.offM,
+      place.going.takeIf { on }, walked, stillSince, accuracyM,
+    )
+  }
+}
+
+/** When the backend is told: at once when something about it is another, else every so often, so what she reads is fresh. Pure. */
+internal class WhereTold {
+  companion object {
+    /** They can ask at any moment on a call. */
+    const val ON_CALL_MS = 5_000L
+    const val ELSE_MS = 15_000L
+  }
+
+  /** `where` null: this phone can't place them, or not surely yet. */
+  data class Said(val route: String, val step: Int, val byGps: Boolean, val where: Whereabouts?)
+
+  /** READ: what her lines go by may have changed, so the trip is read again after telling. */
+  enum class Tell { NO, PLACE, READ }
+
+  private var last: Said? = null
+  private var lastAt = 0L
+
+  fun next(now: Said, at: Long, onCall: Boolean): Tell {
+    val was = last
+    val tell = when {
+      was == null || was.route != now.route || was.step != now.step || was.byGps != now.byGps -> Tell.READ
+      now.where == null -> Tell.NO
+      was.where == null || was.where.onRoute != now.where.onRoute || was.where.going != now.where.going -> Tell.PLACE
+      at - lastAt >= (if (onCall) ON_CALL_MS else ELSE_MS) -> Tell.PLACE
+      else -> Tell.NO
+    }
+    if (tell != Tell.NO) {
+      last = now
+      lastAt = at
+    }
+    return tell
+  }
+
+  fun reset() {
+    last = null
   }
 }

@@ -17,6 +17,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.time.Instant
 import java.util.concurrent.Executors
+import kotlin.math.roundToInt
 
 /**
  * Live guidance on the phone: the lines she wrote for a Maps trip, each said at its distance
@@ -25,7 +26,8 @@ import java.util.concurrent.Executors
  *
  * On foot to a place she sent Maps to, the lines are for the steps of Google's route and go by where this phone's GPS has
  * them on it ([placed], from [RouteTracker]); on any other trip, and while GPS is too poor, by the distance Maps shows.
- * The backend hears which of the two it is and the step they're on, never a position.
+ * The backend hears which of the two it is, the step they're on, and for her to read how far the turn is and which way
+ * they go ([Whereabouts]), never a position.
  *
  * It reads the trip whole from the backend: when told to (a `guidance` frame or push), at every
  * new Maps step and [AGAIN_MS] after it (the backend hears of the step only then), and every
@@ -67,9 +69,11 @@ internal object Guidance {
   /** Maps came to a new step: one more read soon after the first. */
   private var again = false
   private var failures = 0
-  /** Where on the route they are, as the backend was told, and as it's still to be told. */
-  private var told: JSONObject? = null
-  private var toTell: JSONObject? = null
+  /** Where on the route they are: when the backend is told, and what it's still to be told. */
+  private val whereTold = WhereTold()
+  private var toTell: WhereTold.Said? = null
+  /** Telling it is under way or waiting its turn. */
+  private var telling = false
   /** The line shown as a notification now. */
   private var shownLine: String? = null
   /** Sign-out: an answer still on its way belongs to the account before it. */
@@ -106,29 +110,66 @@ internal object Guidance {
 
   /** This phone's GPS has them there, or can't tell (`place` null). `step`: the one whose turn they made last. */
   @Synchronized
-  fun placed(context: Context, routeId: String, step: Int, place: OnRoute?) {
+  fun placed(context: Context, routeId: String, step: Int, place: OnRoute?, where: Whereabouts?) {
     val app = context.applicationContext
     if (!follow.guiding) return
     follow.placed(place)
     if (shownLine?.let(follow::behind) == true) unshow(app)
-    val now = JSONObject().put("route", routeId).put("step", step).put("by", if (place == null) "maps" else "gps")
-    if (now.toString() != (toTell ?: told)?.toString()) {
-      toTell = now
-      refresh(app)
+    val now = WhereTold.Said(routeId, step, place != null, where)
+    when (whereTold.next(now, SystemClock.elapsedRealtime(), onCall)) {
+      WhereTold.Tell.NO -> {}
+      WhereTold.Tell.PLACE -> {
+        toTell = now
+        tellPlace(app)
+      }
+      WhereTold.Tell.READ -> {
+        toTell = now
+        refresh(app)
+      }
     }
     sayDue(app)
+  }
+
+  /** Only where they are: nothing about the trip is another for it. Not reached: the next one is newer anyway. */
+  private fun tellPlace(app: Context) {
+    // One waiting takes whatever is newest when its turn comes.
+    if (telling) return
+    telling = true
+    net.execute {
+      synchronized(this) { telling = false }
+      val credentials = Store.credentials(app) ?: return@execute
+      try {
+        sendPlace(credentials)
+      } catch (e: Exception) {
+        Log.i(TAG, "place on the route not told: ${e.message}")
+      }
+    }
   }
 
   /** Throws when the backend can't be reached: it goes first next time. */
   private fun sendPlace(credentials: Store.Credentials) {
     val now = synchronized(this) { toTell } ?: return
-    val (code, _) = http(credentials, "PUT", "/api/phone/guidance/place", now.toString())
+    val (code, _) = http(credentials, "PUT", "/api/phone/guidance/place", placeBody(now).toString())
     if (code == 401 || code == 408 || code == 429 || code >= 500) throw IOException("place: HTTP $code")
     if (code >= 400) Log.w(TAG, "place on the route refused ($code)")
-    synchronized(this) {
-      told = now
-      if (toTell === now) toTell = null
-    }
+    synchronized(this) { if (toTell === now) toTell = null }
+  }
+
+  /** Times as how long ago: the two clocks needn't agree. */
+  private fun placeBody(now: WhereTold.Said): JSONObject {
+    val body = JSONObject().put("route", now.route).put("step", now.step).put("by", if (now.byGps) "gps" else "maps")
+    val where = now.where ?: return body
+    fun secondsSince(at: Long) = ((SystemClock.elapsedRealtime() - at) / 1000).coerceAtLeast(0)
+    return body.put("where", JSONObject()
+      .put("age_s", secondsSince(where.at))
+      .put("to_turn_m", where.toTurnM.roundToInt())
+      .put("since_turn_m", where.sinceTurnM.roundToInt())
+      .put("on_route", where.onRoute)
+      .put("off_m", where.offM.roundToInt())
+      .put("going", where.going?.name?.lowercase() ?: JSONObject.NULL)
+      .put("walked", where.walked?.name?.lowercase() ?: JSONObject.NULL)
+      .put("still_s", where.stillSince?.let(::secondsSince) ?: JSONObject.NULL)
+      .put("accuracy_m", where.accuracyM.roundToInt()))
   }
 
   // ---- What the backend holds ----
@@ -430,7 +471,7 @@ internal object Guidance {
     unclaimed.clear()
     open.clear()
     failures = 0
-    told = null
+    whereTold.reset()
     toTell = null
     shownLine = null
     Store.clearOutcomes(context.applicationContext)

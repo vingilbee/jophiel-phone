@@ -110,7 +110,7 @@ She guides a Google Maps trip with lines written ahead; the phone says each at i
   15 m apart count as one place), not once it's behind them, and not while they're off the line or walking back. A distance under 10 m
   counts as 10: GPS can't tell nearer.
 - **GPS too poor** (`RouteTrust`: no position within 30 m of error and placed surely for 10 s; good again after 5 s of good
-  ones) or refused: the backend is told (`PUT /api/phone/guidance/place`: route, step, `gps` or `maps`, never a position)
+  ones) or refused: the backend is told (`PUT /api/phone/guidance/place`: route, step, `gps` or `maps`)
   and serves the lines for the steps Maps shows until it's good again. Every other trip goes by Maps too, as below.
 - **How far, by Maps**: Maps' own distance. For the last stretch (about 35 to 50 m on foot) Maps shows none: then the last
   one less the metres walked since, by its progress bar's count, else at walking pace.
@@ -130,6 +130,10 @@ She guides a Google Maps trip with lines written ahead; the phone says each at i
   phone's GPS is on (a position every 2 s) while Maps shows the trip, and each position is placed on the route's line: the
   step, metres to its turn, metres off the line, and going with it, against it, or standing still. Her lines are timed
   by that. Simulated walks, the lines said on them too: `RouteFollowTest`.
+- **What she's told of it** (`Whereabouts`, `RouteSense`, `WhereTold`): metres to the next turn and from the last, on or off
+  the route, which way they go and last walked, how exact and how old: `where` in `PUT /api/phone/guidance/place`, never a
+  position. At once when one of those changes, else every 5 s on a call and 15 s without one. A stop shows late: 25 s after
+  it at 5 m of GPS error, about 53 s at 10 m. Needs a backend that knows `where`: an older one refuses the report.
 - **GPS log** (Settings → Developer → Keep a GPS log, off by default, release builds too): positions, where on the route
   that put them and what Maps showed then, one JSON object a line. `adb pull
   /sdcard/Android/data/com.jophiel.app/files/trip_gps.jsonl`, then delete it there. Nothing sends it; signing out deletes it.
