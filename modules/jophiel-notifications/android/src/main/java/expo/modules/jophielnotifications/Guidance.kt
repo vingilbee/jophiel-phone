@@ -31,7 +31,7 @@ import kotlin.math.roundToInt
  *
  * It reads the trip whole from the backend: when told to (a `guidance` frame or push), at every
  * new Maps step and [AGAIN_MS] after it (the backend hears of the step only then), and every
- * [POLL_MS] while guiding, so a lost push costs little. What's due goes to JS
+ * [POLL_MS] while guiding (every [AGAIN_MS] for a while once they've left the route), so a lost push costs little. What's due goes to JS
  * to be said when a call is on (`voice`); with no call, or JS not answering, it's shown as a
  * notification with a buzz. What became of each line is kept on disk until the backend has it.
  */
@@ -42,6 +42,8 @@ internal object Guidance {
   private const val CLAIM_MS = 1_500L
   private const val POLL_MS = 20_000L
   private const val AGAIN_MS = 3_000L
+  /** They left the route: another one and its lines are here within this, and a lost push mustn't hold them up. */
+  private const val ANOTHER_MS = 45_000L
   private const val RETRY_MS = 5_000L
   private const val RETRY_MAX_MS = 60_000L
   /** An outcome this old is of no use any more. */
@@ -68,6 +70,9 @@ internal object Guidance {
   private var reading = false
   /** Maps came to a new step: one more read soon after the first. */
   private var again = false
+  /** Read every [AGAIN_MS] until then (elapsed ms). */
+  private var hurryUntil = 0L
+  private var left: Left? = null
   private var failures = 0
   /** Where on the route they are: when the backend is told, and what it's still to be told. */
   private val whereTold = WhereTold()
@@ -108,19 +113,25 @@ internal object Guidance {
 
   // ---- Where on the route they are ----
 
-  /** This phone's GPS has them there, or can't tell (`place` null). `step`: the one whose turn they made last. */
+  /**
+   * This phone's GPS has them there, or can't tell (`place` null). `step`: the one whose turn they made last. `left`:
+   * they've left the route, which makes the backend read another one from where they are.
+   */
   @Synchronized
-  fun placed(context: Context, routeId: String, step: Int, place: OnRoute?, where: Whereabouts?) {
+  fun placed(context: Context, routeId: String, step: Int, place: OnRoute?, where: Whereabouts?, left: Left?) {
     val app = context.applicationContext
     if (!follow.guiding) return
     follow.placed(place)
     if (shownLine?.let(follow::behind) == true) unshow(app)
-    val now = WhereTold.Said(routeId, step, place != null, where)
+    if (left != null && this.left == null) hurryUntil = SystemClock.elapsedRealtime() + ANOTHER_MS
+    this.left = left
+    val now = WhereTold.Said(routeId, step, place != null, where, left)
     when (whereTold.next(now, SystemClock.elapsedRealtime(), onCall)) {
       WhereTold.Tell.NO -> {}
       WhereTold.Tell.PLACE -> {
         toTell = now
-        tellPlace(app)
+        // Reading the trip tells it first.
+        if (hurrying) refresh(app) else tellPlace(app)
       }
       WhereTold.Tell.READ -> {
         toTell = now
@@ -158,6 +169,8 @@ internal object Guidance {
   /** Times as how long ago: the two clocks needn't agree. */
   private fun placeBody(now: WhereTold.Said): JSONObject {
     val body = JSONObject().put("route", now.route).put("step", now.step).put("by", if (now.byGps) "gps" else "maps")
+    // Only then: a backend from before it refuses a report that has it.
+    now.left?.let { body.put("left", it.name.lowercase()) }
     val where = now.where ?: return body
     fun secondsSince(at: Long) = ((SystemClock.elapsedRealtime() - at) / 1000).coerceAtLeast(0)
     return body.put("where", JSONObject()
@@ -171,6 +184,8 @@ internal object Guidance {
       .put("still_s", where.stillSince?.let(::secondsSince) ?: JSONObject.NULL)
       .put("accuracy_m", where.accuracyM.roundToInt()))
   }
+
+  private val hurrying: Boolean get() = SystemClock.elapsedRealtime() < hurryUntil
 
   // ---- What the backend holds ----
 
@@ -225,7 +240,7 @@ internal object Guidance {
     if (trip == null && shownLine != null) unshow(app)
     RouteTracker.load(app, trip?.route)
     tellVoice()
-    if (trip != null && follow.step != null) refreshIn(app, if (again) AGAIN_MS else POLL_MS)
+    if (trip != null && follow.step != null) refreshIn(app, if (again || hurrying) AGAIN_MS else POLL_MS)
     again = false
     sayDue(app)
   }
@@ -471,6 +486,8 @@ internal object Guidance {
     unclaimed.clear()
     open.clear()
     failures = 0
+    hurryUntil = 0
+    left = null
     whereTold.reset()
     toTell = null
     shownLine = null

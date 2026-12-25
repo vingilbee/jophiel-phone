@@ -362,6 +362,132 @@ internal class RouteSense(private val turnsAt: List<Double>) {
   }
 }
 
+/** They're not on the way to the next turn any more: away from the route's line, or walking back along it. */
+internal enum class Left { OFF, AGAINST }
+
+/**
+ * When they've left the route, so that another one has to be read from where they are (PLAN_GPS_GUIDANCE.md, step 4):
+ * only this says so, never what Maps shows. Pure; one per route; times are ms. The limits are from simulated walks
+ * (RouteLeftTest), all here so a real walk's log can correct them.
+ */
+internal class RouteLeft(private val loaded: Long, length: Double) {
+  companion object {
+    /** Further from the line than when they were nearest to it, by this and by more than GPS explains, for this long. */
+    const val OFF_M = 25.0
+    const val OFF_FOR_MS = 8_000L
+    /** Walking back for this long after it's known ([RouteFollow] is some 20 to 45 s late with that already). */
+    const val AGAINST_FOR_MS = 4_000L
+    /** A route just read has its first line written, heard and followed before it can be left. */
+    const val FRESH_MS = 40_000L
+    /** Which way they're moving now, sooner than [Going] has it: this much nearer or further within this long. */
+    const val LATELY_MS = 12_000L
+    const val MOVED_M = 7.0
+    /** This near its end they've arrived: where they go from there leaves nothing. */
+    private const val ARRIVED_M = 25.0
+  }
+
+  private class Spot(val at: Long, val alongM: Double, val offM: Double)
+
+  private val arrivedAt = length - minOf(ARRIVED_M, length / 2)
+  private var arrived = false
+  private val lately = ArrayDeque<Spot>()
+  private var nearest = Double.MAX_VALUE
+  private var offSince: Long? = null
+  private var backSince: Long? = null
+
+  /** Null while they're on their way along it, or that isn't sure. It stays until they're back on it. */
+  var left: Left? = null
+    private set
+
+  /** `good`: GPS is good enough to say ([RouteTrust]). */
+  fun fix(at: Long, place: Place, accuracyM: Double, good: Boolean): Left? {
+    while (lately.isNotEmpty() && at - lately.first().at > LATELY_MS) lately.removeFirst()
+    val then = lately.firstOrNull()
+    lately.addLast(Spot(at, place.alongM, place.offM))
+    // Positions from before it was read are of the way before.
+    if (at < loaded) return null
+    nearest = minOf(nearest, place.offM)
+    if (good && place.alongM >= arrivedAt && RouteTrust.onIt(place, accuracyM)) arrived = true
+    val off = good && place.offM - nearest > maxOf(OFF_M, 2 * accuracyM)
+    val back = good && place.going == Going.AGAINST
+    offSince = if (off) offSince ?: at else null
+    backSince = if (back) backSince ?: at else null
+    // They've turned round by themselves already, whatever [Going] still says.
+    val nearing = then != null && (if (off) then.offM - place.offM else place.alongM - then.alongM) > MOVED_M
+    left = when {
+      arrived || !(off || back) -> null
+      left != null -> if (off) Left.OFF else Left.AGAINST
+      at - loaded < FRESH_MS || nearing -> null
+      offSince.let { it != null && at - it >= OFF_FOR_MS } -> Left.OFF
+      !off && backSince.let { it != null && at - it >= AGAINST_FOR_MS } -> Left.AGAINST
+      else -> null
+    }
+    return left
+  }
+}
+
+/** What one position says of a walk on a route. */
+internal data class Seen(
+  val place: Place,
+  /** The step whose turn they made last: one counts from its second position on. */
+  val step: Int?,
+  /** For her lines; null when GPS is too poor to time them by. */
+  val on: OnRoute?,
+  /** For her to read; null then too. */
+  val where: Whereabouts?,
+  val left: Left?,
+)
+
+/**
+ * One route being walked: every position in, all that's made of it out. `recent`: the positions just before the route
+ * came (another one was followed until then), so which way they go along it is known at once. Pure; times are ms.
+ */
+internal class RouteWalk(val route: Route, loaded: Long, recent: List<Fix> = emptyList()) {
+  companion object {
+    /** How many of the last positions a new route is begun with. */
+    const val RECENT_MS = 30_000L
+  }
+
+  private val follow = RouteFollow(route)
+  private val sense = RouteSense(follow.turnsAt)
+  private val leaving = RouteLeft(loaded, follow.turnsAt.last())
+  private var trust = RouteTrust(loaded)
+  private var step: Int? = null
+  private var stepSeen: Int? = null
+
+  /** By the last position. */
+  var seen: Seen? = null
+    private set
+  val good: Boolean get() = trust.good
+
+  init {
+    recent.forEach(::fix)
+  }
+
+  /** GPS begins (again): good until shown otherwise. */
+  fun begin(at: Long) {
+    trust = RouteTrust(at)
+  }
+
+  /** Asked between positions: whether GPS is still good enough. */
+  fun look(at: Long): Boolean = trust.look(at)
+
+  /** Null for a position older than the last one. */
+  fun fix(fix: Fix): Seen? {
+    val place = follow.fix(fix) ?: return null
+    val good = trust.fix(fix.at, fix.accuracyM, place.sure)
+    if (place.step == stepSeen) step = place.step
+    stepSeen = place.step
+    val left = leaving.fix(fix.at, place, fix.accuracyM, good)
+    val coming = RouteTrust.onIt(place, fix.accuracyM) && place.going != Going.AGAINST
+    // Kept up while GPS is poor too: the way they last walked is from the positions that say so.
+    val where = step?.let { sense.fix(fix.at, it, place, fix.accuracyM) }
+    return Seen(
+      place, step, if (good) OnRoute(route.id, place.alongM, follow.turnsAt, coming) else null, where.takeIf { good }, left,
+    ).also { seen = it }
+  }
+}
+
 /** When the backend is told: at once when something about it is another, else every so often, so what she reads is fresh. Pure. */
 internal class WhereTold {
   companion object {
@@ -371,7 +497,7 @@ internal class WhereTold {
   }
 
   /** `where` null: this phone can't place them, or not surely yet. */
-  data class Said(val route: String, val step: Int, val byGps: Boolean, val where: Whereabouts?)
+  data class Said(val route: String, val step: Int, val byGps: Boolean, val where: Whereabouts?, val left: Left? = null)
 
   /** READ: what her lines go by may have changed, so the trip is read again after telling. */
   enum class Tell { NO, PLACE, READ }
@@ -383,6 +509,7 @@ internal class WhereTold {
     val was = last
     val tell = when {
       was == null || was.route != now.route || was.step != now.step || was.byGps != now.byGps -> Tell.READ
+      was.left != now.left -> Tell.PLACE
       now.where == null -> Tell.NO
       was.where == null || was.where.onRoute != now.where.onRoute || was.where.going != now.where.going -> Tell.PLACE
       at - lastAt >= (if (onCall) ON_CALL_MS else ELSE_MS) -> Tell.PLACE

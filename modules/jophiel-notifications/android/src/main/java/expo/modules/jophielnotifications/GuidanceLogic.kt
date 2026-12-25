@@ -54,7 +54,7 @@ internal data class OnRoute(
  *
  * On a trip that goes by Google's route a line is for one of its steps ([GuideLine.routeStep]) and is due by where the
  * phone's own GPS has them ([placed]): within its metres of the turn, past the turn before it, and not once it's
- * behind them. Maps' steps say nothing about those.
+ * behind them. The way out's is due at once, whichever way they go. Maps' steps say nothing about those.
  */
 internal class GuideFollow {
   private class Given(val line: GuideLine, val at: Turn, var metres: Double?)
@@ -249,11 +249,13 @@ internal class GuideFollow {
   }
 
   private fun dueOnRoute(): GuideLine? {
-    val here = place?.takeIf { it.coming } ?: return null
+    val here = place ?: return null
     val ready = waiting.filter { line ->
       val step = line.routeStep ?: return@filter false
+      // The way out is for where they are as the route comes, most of all when they're walking the other way.
+      if (step == 0) return@filter stillAhead(line)
       val left = toTurn(step) ?: return@filter false
-      left <= maxOf(line.distanceM.toDouble(), NEAREST_M) && stillAhead(line) && beforeIsDone(step, here)
+      here.coming && left <= maxOf(line.distanceM.toDouble(), NEAREST_M) && stillAhead(line) && beforeIsDone(step, here)
     }.sortedBy { it.routeStep }
     val line = ready.firstOrNull { !it.soon && !turn(it).nowSaid }
       ?: ready.firstOrNull { it.soon && !turn(it).soonSaid && !turn(it).nowSaid }
