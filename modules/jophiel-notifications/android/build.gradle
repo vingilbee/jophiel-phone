@@ -18,5 +18,8 @@ dependencies {
   // Background sends (POST /api/phone/notifications) with a network constraint and backoff.
   implementation 'androidx.work:work-runtime:2.10.5'
 
+  // Steady positions while she guides a walk (RouteTracker). The version jophiel-senses has.
+  implementation 'com.google.android.gms:play-services-location:21.3.0'
+
   testImplementation 'junit:junit:4.13.2'
 }

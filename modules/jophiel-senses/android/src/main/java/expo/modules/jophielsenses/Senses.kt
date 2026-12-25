@@ -15,9 +15,6 @@ import com.google.android.gms.tasks.CancellationTokenSource
 /** How long a one-off location may take (GPS indoors can be slow), and how old a cached fix may be. */
 private const val LOCATION_TIMEOUT_MS = 20_000L
 private const val LOCATION_MAX_AGE_MS = 30_000L
-/** Phase 7, her one-off position: a fix this fresh is reused, else a new one within this long. */
-private const val POSITION_MAX_AGE_MS = 2 * 60_000L
-private const val POSITION_TIMEOUT_MS = 10_000L
 
 /**
  * What the wake-ups and the JS calls do with the stored state: the same code runs with JS live
@@ -179,19 +176,11 @@ internal object Senses {
       return
     }
     try {
-      val request = CurrentLocationRequest.Builder()
-        .setPriority(Priority.PRIORITY_HIGH_ACCURACY)
-        .setDurationMillis(POSITION_TIMEOUT_MS)
-        .setMaxUpdateAgeMillis(POSITION_MAX_AGE_MS)
-        .build()
-      LocationServices.getFusedLocationProviderClient(context)
-        .getCurrentLocation(request, CancellationTokenSource().token)
-        .addOnSuccessListener { location ->
-          // With a fix, which way the phone points too (PLAN_HEADING.md); a heading that can't be read is none.
-          if (location == null) done(null, "no_fix", null)
-          else Heading.read(context, location) { heading -> done(location, null, heading) }
-        }
-        .addOnFailureListener { done(null, "no_fix", null) }
+      Position.read(context) { location ->
+        // With a fix, which way the phone points too (PLAN_HEADING.md); a heading that can't be read is none.
+        if (location == null) done(null, "no_fix", null)
+        else Heading.read(context, location) { heading -> done(location, null, heading) }
+      }
     } catch (e: Exception) {
       done(null, "no_fix", null)
     }

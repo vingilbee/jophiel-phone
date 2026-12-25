@@ -176,6 +176,7 @@ export const PHONE_FIELDS = [
   'messages_on',
   'control_on',
   'says_lines',
+  'follows_routes',
 ] as const
 
 export type PhoneField = (typeof PHONE_FIELDS)[number]
@@ -206,6 +207,8 @@ export interface PhoneState {
   control_on: boolean | null
   /** Live guidance: this build can say the lines she writes for a trip. */
   says_lines: boolean | null
+  /** Live guidance: it times them by its own GPS on the route, not by the distance Maps shows. */
+  follows_routes: boolean | null
 }
 
 export interface MediaState {

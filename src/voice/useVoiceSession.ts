@@ -702,12 +702,9 @@ export function useVoiceSession(opts: Options): VoiceSession {
 
   /** Return to the paused reply exactly where it left off. */
   const resumeAfterHold = useCallback(() => {
-    if (audioArrivedRef.current) {
-      setPhase('speaking')
-      playerRef.current?.resume()
-    } else {
-      setPhase('thinking')
-    }
+    // Held before her reply had any audio, too: left paused, the reply that comes would queue up unheard.
+    playerRef.current?.resume()
+    setPhase(audioArrivedRef.current ? 'speaking' : 'thinking')
     // The reply may have finished arriving while it was held.
     if (replyDoneRef.current && (!audioArrivedRef.current || playbackDoneRef.current)) {
       beginUtterance()

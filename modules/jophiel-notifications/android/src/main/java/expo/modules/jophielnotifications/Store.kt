@@ -33,6 +33,7 @@ internal object Store {
   private const val LAST_SENT_AT = "lastSentAt"
   private const val CREDENTIALS = "credentials"
   private const val OUTCOMES = "guidanceOutcomes"
+  private const val GPS_LOG = "gpsLog"
 
   private fun prefs(context: Context): SharedPreferences =
     context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -47,6 +48,13 @@ internal object Store {
 
   fun setSwitches(context: Context, enabled: Boolean, messagesOn: Boolean) {
     prefs(context).edit().putBoolean(ENABLED, enabled).putBoolean(MESSAGES_ON, messagesOn).apply()
+  }
+
+  /** Settings → Developer → GPS log: off until switched on for a test walk. */
+  fun gpsLog(context: Context): Boolean = prefs(context).getBoolean(GPS_LOG, false)
+
+  fun setGpsLog(context: Context, on: Boolean) {
+    prefs(context).edit().putBoolean(GPS_LOG, on).apply()
   }
 
   // ---- Ids ----

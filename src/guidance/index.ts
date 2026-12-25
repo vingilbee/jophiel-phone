@@ -14,6 +14,9 @@ import { createSpeaker, type Clip, type Say, type Wording } from './speaker'
 /** This build can follow a trip and say its lines (`says_lines`): without it she can't start guiding. */
 export const guidanceAvailable = linesAvailable && typeof JophielNotifications?.refreshGuidance === 'function'
 
+/** It can also time them by its own place on the route (`follows_routes`): without it her lines go by Maps. */
+export const followsRoutes = guidanceAvailable && JophielNotifications?.followsRoutes?.() === true
+
 const FETCH_TIMEOUT_MS = 8_000
 
 /** One wording, whole: 16-bit mono PCM. Null when there's none (any more). */

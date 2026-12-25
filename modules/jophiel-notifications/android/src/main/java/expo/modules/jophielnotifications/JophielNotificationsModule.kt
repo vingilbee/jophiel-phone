@@ -110,6 +110,8 @@ class JophielNotificationsModule : Module() {
 
     /** Something about the trip she's guiding changed (a `guidance` frame or push), or JS just connected. */
     Function("refreshGuidance") { Guidance.refresh(context) }
+    // Her lines can go by this phone's own place on the route (`follows_routes`).
+    Function("followsRoutes") { true }
 
     /** A call is on: due lines go to JS (`onLineDue`), with the ones to fetch ahead (`onGuidance`). Off: they're shown. */
     Function("setGuidanceVoice") { on: Boolean ->
@@ -137,6 +139,14 @@ class JophielNotificationsModule : Module() {
     Function("lineSaid") { id: String, status: String, version: String, heardChars: Int, cutInOn: String? ->
       Guidance.settle(context, id, status, version, heardChars, cutInOn)
     }
+
+    /** Settings → Developer: the log of a test walk (GpsLog), whether it's on and how much is in it. */
+    Function("gpsLog") { mapOf("on" to Store.gpsLog(context), "bytes" to GpsLog.bytes(context).toDouble()) }
+
+    Function("setGpsLog") { on: Boolean -> Store.setGpsLog(context, on) }
+
+    /** False when the file couldn't be deleted. */
+    Function("deleteGpsLog") { GpsLog.delete(context) }
 
     /** For Settings: access, whether the listener is bound, how many notifications she knows of, when last sent. */
     Function("status") {

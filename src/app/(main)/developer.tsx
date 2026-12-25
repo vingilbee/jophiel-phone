@@ -35,11 +35,12 @@ import { clearTimeout as clearNativeTimeout, setTimeout as setNativeTimeout, typ
 import { DEFAULT_TUNING, frameSpeech, getTuning, resetTuning, updateTuning, useTuning, vadConfigFrom, type VoiceTuning } from '@/voice/tuning'
 import { createVad } from '@/voice/vad'
 import { useVoice } from '@/voice/VoiceProvider'
+import JophielNotifications from '../../../modules/jophiel-notifications'
 
-/** Settings → Developer. Release builds have only the Mic test here; the rest is for dev builds. */
+/** Settings → Developer. Release builds have only the Mic test and the GPS log here; the rest is for dev builds. */
 export default function DeveloperRoute() {
   if (__DEV__) return <DeveloperScreen />
-  return micTestAvailable ? <MicTestScreen /> : <Redirect href="/settings" />
+  return micTestAvailable || gpsLogAvailable ? <ReleaseScreen /> : <Redirect href="/settings" />
 }
 
 const FRAME_MS = (320 / CAPTURE_SAMPLE_RATE) * 1000
@@ -288,6 +289,13 @@ function DeveloperScreen() {
         <SectionHeader title="Lines during a call" />
         <LineTest onResult={setSnack} />
 
+        {gpsLogAvailable ? (
+          <>
+            <SectionHeader title="GPS log" />
+            <GpsLog onResult={setSnack} />
+          </>
+        ) : null}
+
         <SectionHeader title="VAD tuning" />
         <AppText role="bodySmall" color="onSurfaceVariant" style={styles.note}>
           Saved on this phone and used by the next frame of a call. Loudness defaults are the web app&apos;s values.
@@ -353,7 +361,7 @@ function DeveloperScreen() {
   )
 }
 
-function MicTestScreen() {
+function ReleaseScreen() {
   const colors = useColors()
   const insets = useSafeAreaInsets()
   const router = useRouter()
@@ -363,14 +371,64 @@ function MicTestScreen() {
       <View style={[styles.appBar, { paddingTop: insets.top, backgroundColor: colors.surface }]}>
         <IconButton icon="arrow-left" label="Back" onPress={() => router.back()} color={colors.onSurface} />
         <AppText role="titleLarge" accessibilityRole="header">
-          Mic test
+          Developer
         </AppText>
       </View>
-      <ScrollView contentContainerStyle={{ paddingTop: space.lg, paddingBottom: insets.bottom + space.xl }}>
-        <MicTest onResult={setSnack} />
+      <ScrollView contentContainerStyle={{ paddingBottom: insets.bottom + space.xl }}>
+        {gpsLogAvailable ? (
+          <>
+            <SectionHeader title="GPS log" />
+            <GpsLog onResult={setSnack} />
+          </>
+        ) : null}
+        {micTestAvailable ? (
+          <>
+            <SectionHeader title="Mic test" />
+            <MicTest onResult={setSnack} />
+          </>
+        ) : null}
       </ScrollView>
       <Snackbar message={snack} onDismiss={() => setSnack(null)} />
     </View>
+  )
+}
+
+const gpsLogAvailable = typeof JophielNotifications?.gpsLog === 'function'
+
+/** The log of a test walk she guides (RouteTracker.kt): where the phone was, and where on the route that put it. */
+function GpsLog({ onResult }: { onResult: (text: string) => void }) {
+  const [log, setLog] = useState(() => JophielNotifications?.gpsLog?.() ?? { on: false, bytes: 0 })
+  const reload = () => setLog(JophielNotifications?.gpsLog?.() ?? { on: false, bytes: 0 })
+  return (
+    <>
+      <SwitchRow
+        title="Keep a GPS log"
+        supporting="While she guides a walk, your exact position every few seconds. It stays on this phone, to be read over USB and deleted after."
+        value={log.on}
+        onValueChange={(on) => {
+          JophielNotifications?.setGpsLog?.(on)
+          reload()
+        }}
+      />
+      {log.bytes > 0 ? (
+        <View style={styles.block}>
+          <AppText role="bodySmall" color="onSurfaceVariant">
+            {`${Math.max(1, Math.round(log.bytes / 1000))} KB on this phone.`}
+          </AppText>
+          <View style={styles.buttons}>
+            <Button
+              label="Delete"
+              variant="tonal"
+              icon="delete-outline"
+              onPress={() => {
+                onResult(JophielNotifications?.deleteGpsLog?.() ? 'GPS log deleted.' : 'Could not delete it.')
+                reload()
+              }}
+            />
+          </View>
+        </View>
+      ) : null}
+    </>
   )
 }
 

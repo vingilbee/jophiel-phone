@@ -345,4 +345,214 @@ class GuidanceLogicTest {
     assertTrue(follow.after(2_500, left, 178.0))
     assertEquals(1, follow.repeat)
   }
+
+  // ---- "Rerouting..." ----
+
+  @Test
+  fun mapsWordsAreOnlyForAStepItGaveADistanceFor() {
+    val follow = at("Rerouting...", null, trip(line("maps", step = "Rerouting...", source = "maps")))
+    clock += 60_000
+    assertNull(follow.due())
+    // One it did, and stopped saying it for the last stretch.
+    val turn = at(left, 40.0, trip(line("maps", source = "maps")))
+    clock += 10_000
+    turn.moved(left, null)
+    clock += 20_000
+    assertEquals("maps", turn.due()?.id)
+  }
+
+  // ---- By the route ----
+
+  /** Turns at 0, 100, 120 and 300 m, the destination at 400. */
+  private val road = listOf(0.0, 100.0, 120.0, 300.0, 400.0)
+  private val route = Route("r", listOf(RouteStep("w", null, listOf(LatLng(0.0, 0.0), LatLng(0.0, 1.0)))))
+
+  private fun on(id: String, step: Int, metres: Int = 20, soon: Boolean = false) =
+    GuideLine(id, "words", "her", soon, metres, "words", "{}", routeStep = step)
+
+  private fun byRoute(vararg lines: GuideLine, revision: Int = 1, route: Route = this.route) =
+    GuideTrip("t", revision, lines.toList(), route = route, byRoute = true)
+
+  private fun GuideFollow.at(along: Double, coming: Boolean = true, route: String = "r") =
+    placed(OnRoute(route, along, road, coming))
+
+  private fun GuideFollow.given(): List<String> = generateSequence { due()?.id }.toList()
+
+  @Test
+  fun aLineForAStepGoesByWhereTheyAre_whateverMapsShows() {
+    val follow = at("Rerouting...", null, byRoute(on("soon", 1, 60, soon = true), on("now", 1), on("end", 4)))
+    assertNull(follow.due())
+    follow.at(30.0)
+    follow.moved(right, 0.0)
+    clock += 10_000
+    assertNull(follow.due())
+    follow.at(41.0)
+    assertEquals(listOf("soon"), follow.given())
+    follow.moved(null, null)
+    assertTrue(follow.wanted("soon"))
+    follow.at(81.0)
+    assertEquals(listOf("now"), follow.given())
+    assertFalse(follow.wanted("soon"))
+    assertEquals(19.0, follow.metresOf("now")!!, 0.0)
+    follow.at(95.0)
+    follow.started("now", clock)
+    assertEquals(5.0, follow.metresOf("now")!!, 0.0)
+    follow.at(379.0)
+    assertNull(follow.due())
+    follow.at(381.0)
+    assertEquals(listOf("end"), follow.given())
+  }
+
+  @Test
+  fun aLineIsNotBeforeTheTurnAheadOfItsOwn_norOnceItIsBehind() {
+    val follow = at(left, 50.0, byRoute(on("a", 1), on("b", 2, 60)))
+    follow.at(85.0)
+    assertEquals(listOf("a"), follow.given())
+    follow.at(100.0)
+    assertEquals(listOf("b"), follow.given())
+    // Two turns some metres apart are one place to GPS: the second may go a little early, never before the first.
+    val close = listOf(0.0, 100.0, 106.0)
+    val pair = at(left, 50.0, byRoute(on("first", 1, 10), on("second", 2)))
+    fun near(along: Double) = pair.placed(OnRoute("r", along, close))
+    near(89.0)
+    assertNull(pair.due())
+    near(90.0)
+    assertEquals(listOf("first", "second"), pair.given())
+    // Told late: just past the turn it still goes, well past it doesn't, and a heads-up not at all.
+    for ((along, said) in listOf(109.0 to listOf("now"), 111.0 to emptyList())) {
+      val next = at(left, 50.0, byRoute(on("now", 1), on("soon", 1, soon = true)))
+      next.at(along)
+      assertEquals(said, next.given())
+    }
+    // The way out begins where they stand.
+    val out = at(left, 50.0, byRoute(on("out", 0)))
+    out.at(25.0)
+    assertEquals(listOf("out"), out.given())
+    out.at(31.0)
+    assertFalse(out.wanted("out"))
+  }
+
+  @Test
+  fun aLineForTheVeryPoint_goesFromAsNearAsGpsCanTell() {
+    val follow = at(left, 50.0, byRoute(on("there", 4, 0)))
+    follow.at(389.0)
+    assertNull(follow.due())
+    follow.at(391.0)
+    assertEquals(listOf("there"), follow.given())
+  }
+
+  @Test
+  fun offTheRouteWalkingBackOrWithoutGps_nothingIsSaid() {
+    val follow = at(left, 5.0, byRoute(on("now", 1)))
+    follow.at(90.0, coming = false)
+    assertNull(follow.due())
+    follow.placed(null)
+    assertNull(follow.due())
+    follow.at(90.0, route = "another")
+    assertNull(follow.due())
+    follow.at(90.0)
+    assertEquals(listOf("now"), follow.given())
+  }
+
+  @Test
+  fun aTurnIsSaidOnce_acrossANewLineForItAndLosingGps() {
+    val follow = at(left, 90.0, byRoute(on("a", 1)))
+    follow.at(85.0)
+    assertEquals(listOf("a"), follow.given())
+    follow.load(byRoute(on("b", 1), revision = 2))
+    assertNull(follow.due())
+    // Without GPS the same line comes as the one for the step Maps shows: given already.
+    follow.placed(null)
+    follow.load(trip(line("a"), revision = 3))
+    follow.moved(left, 10.0)
+    assertNull(follow.due())
+    // Never said and replaced: the new one takes its place.
+    val other = at(left, 90.0, byRoute(on("old", 1)))
+    other.at(85.0)
+    assertEquals(listOf("old"), other.given())
+    other.load(byRoute(on("new", 1), revision = 2))
+    assertTrue(other.replaced("old"))
+    assertEquals(listOf("new"), other.given())
+  }
+
+  @Test
+  fun anotherRouteBeginsItsTurnsAnew() {
+    val follow = at(left, 90.0, byRoute(on("a", 1)))
+    follow.at(85.0)
+    assertEquals(listOf("a"), follow.given())
+    follow.load(byRoute(on("b", 1), revision = 2, route = route.copy(id = "r2")))
+    assertNull(follow.due())
+    follow.at(85.0, route = "r2")
+    assertEquals(listOf("b"), follow.given())
+  }
+
+  @Test
+  fun whatIsShownGoesOnceItsTurnIsWellBehind() {
+    val follow = at(left, 90.0, byRoute(on("a", 1)))
+    follow.at(85.0)
+    follow.due()
+    follow.at(115.0)
+    assertFalse(follow.behind("a"))
+    follow.at(121.0)
+    assertTrue(follow.behind("a"))
+  }
+
+  // ---- GPS too poor ----
+
+  @Test
+  fun tooPoorOnlyAfterAWhile_andGoodAgainOnlyAfterAWhile() {
+    val trust = RouteTrust(0)
+    for (s in 1..20) assertTrue(trust.fix(s * 1000L, 8.0, 1.0))
+    assertTrue(trust.fix(22_000, 80.0, 0.9))
+    assertTrue(trust.fix(24_000, 8.0, 1.0))
+    // None coming, or bad ones.
+    assertTrue(trust.look(34_000))
+    assertFalse(trust.look(34_001))
+    assertFalse(trust.fix(40_000, 8.0, 0.4))
+    assertFalse(trust.fix(41_000, 8.0, 1.0))
+    assertFalse(trust.fix(44_000, 8.0, 1.0))
+    assertTrue(trust.fix(46_000, 8.0, 1.0))
+    // From the start: it has as long to come.
+    assertTrue(RouteTrust(1_000).look(11_000))
+    assertFalse(RouteTrust(1_000).look(11_001))
+  }
+
+  // ---- A line due before its audio is made ----
+
+  @Test
+  fun onACallADueLineWaitsForItsAudio_andIsThenSaid() {
+    val silent = on("out", 0).copy(hasAudio = false)
+    val follow = at(left, 50.0, byRoute(silent, on("a", 1)))
+    follow.at(0.0)
+    assertNull(follow.due(clock, onCall = true))
+    assertTrue(follow.awaitingAudio)
+    assertEquals(1_000L, follow.lookIn(clock))
+    clock += 2_000
+    follow.load(byRoute(on("out", 0), on("a", 1), revision = 2))
+    assertFalse(follow.awaitingAudio)
+    assertEquals("out", follow.due(clock, onCall = true)?.id)
+    assertNull(follow.due(clock, onCall = true))
+  }
+
+  @Test
+  fun audioThatNeverComes_theLineIsHandedOverToBeShown() {
+    val follow = at(left, 50.0, byRoute(on("out", 0).copy(hasAudio = false)))
+    follow.at(0.0)
+    assertNull(follow.due(clock, onCall = true))
+    clock += GuideFollow.AUDIO_WAIT_MS - 1
+    assertNull(follow.due(clock, onCall = true))
+    clock += 1
+    assertEquals("out", follow.due(clock, onCall = true)?.id)
+  }
+
+  @Test
+  fun withNoCallItIsShownAtOnce_andByMapsTheSameHolds() {
+    val shown = at(left, 50.0, byRoute(on("out", 0).copy(hasAudio = false)))
+    shown.at(0.0)
+    assertEquals("out", shown.due(clock)?.id)
+    val follow = at(left, 10.0, trip(line("now").copy(hasAudio = false)))
+    assertNull(follow.due(clock, onCall = true))
+    follow.load(trip(line("now"), revision = 2))
+    assertEquals("now", follow.due(clock, onCall = true)?.id)
+  }
 }

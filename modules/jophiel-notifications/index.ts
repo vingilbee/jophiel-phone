@@ -54,10 +54,12 @@ declare class JophielNotificationsModule extends NativeModule<JophielNotificatio
   /** Top hit for `query` through the app's media session (no app opened); `no_media_session` when it has none. */
   playFromSearch(packageName: string, query: string): Promise<ListenerAnswer>
 
-  // Live guidance (Guidance.kt): it follows Maps' distance and decides when each line is due, app
-  // closed or not. Missing in a build made before it.
+  // Live guidance (Guidance.kt): it follows the route by GPS, or Maps' distance, and decides when each
+  // line is due, app closed or not. Missing in a build made before it.
   /** Read the trip from the backend again. */
   refreshGuidance?(): void
+  /** This build places itself on a trip's route by GPS and times her lines by that. */
+  followsRoutes?(): boolean
   /** A call is on, so due lines come to JS; otherwise they're shown as notifications. */
   setGuidanceVoice?(on: boolean): void
   /** False: too late, it was shown instead. */
@@ -67,6 +69,11 @@ declare class JophielNotificationsModule extends NativeModule<JophielNotificatio
   lineStarted?(id: string): void
   /** It wasn't said after all: shown if it's still for now. */
   lineUnsaid?(id: string): void
+  /** The GPS log of a test walk: on or off, and its size on this phone. */
+  gpsLog?(): { on: boolean; bytes: number }
+  setGpsLog?(on: boolean): void
+  /** False: it couldn't be deleted. */
+  deleteGpsLog?(): boolean
   lineSaid?(id: string, status: 'played' | 'cut', version: 'plain' | 'cut_in', heardChars: number, cutInOn: 'user' | 'her' | null): void
 }
 

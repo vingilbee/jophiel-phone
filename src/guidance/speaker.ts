@@ -34,8 +34,13 @@ export interface SpeakerNative {
 
 export type Say = (line: SpokenLine) => boolean
 
-/** A due line whose audio is still on its way waits this long, then it's shown instead. */
-export const AUDIO_WAIT_MS = 3_000
+/**
+ * A due line whose audio is still being fetched waits this long, then it's shown instead. Outside, a whole route's
+ * clips took more than 3 s; whether the line is still for now is asked again right before it's said.
+ */
+export const AUDIO_WAIT_MS = 8_000
+/** The cutting-in wording, once the plain one is there: said without it rather than later. */
+export const CUT_IN_WAIT_MS = 1_000
 
 function parseLine(raw: unknown): GuidanceLine | null {
   if (!raw || typeof raw !== 'object') return null
@@ -74,9 +79,9 @@ export function createSpeaker(native: SpeakerNative, fetchClip: (id: string, ver
     return fetched
   }
 
-  const inTime = <T,>(work: Promise<T>): Promise<T | null> =>
+  const inTime = <T,>(work: Promise<T>, ms: number): Promise<T | null> =>
     new Promise((resolve) => {
-      const timer = clock.setTimeout(() => resolve(null), AUDIO_WAIT_MS)
+      const timer = clock.setTimeout(() => resolve(null), ms)
       void work.then((got) => {
         clock.clearTimeout(timer)
         resolve(got)
@@ -109,10 +114,9 @@ export function createSpeaker(native: SpeakerNative, fetchClip: (id: string, ver
     async due(json: string) {
       const line = parseLine(parse(json))
       if (!line || !native.claim(line.id)) return
-      const got = await inTime(Promise.all([clip(line, 'plain'), clip(line, 'cut_in')]))
-      // The cutting-in wording alone being late is no reason to say nothing.
-      const plain = got ? got[0] : await Promise.race([clip(line, 'plain'), Promise.resolve(null)])
-      const cutIn = got?.[1] ?? null
+      const cuttingIn = clip(line, 'cut_in')
+      const plain = await inTime(clip(line, 'plain'), AUDIO_WAIT_MS)
+      const cutIn = plain && (await inTime(cuttingIn, CUT_IN_WAIT_MS))
       const given =
         plain !== null &&
         (say?.({

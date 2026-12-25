@@ -97,6 +97,8 @@ An older build still runs; the call button just stays hidden (no audio module).
   dropped before it was saved): say it again. Neither: the mic never took it for speech. They play as lines, so never
   over either of you.
 
+- A sound that pauses her and turns out to be nothing lets her go on, also when it came before her reply's first audio.
+
 ## Live guidance
 
 She guides a Google Maps trip with lines written ahead; the phone says each at its distance. Contract:
@@ -105,11 +107,25 @@ She guides a Google Maps trip with lines written ahead; the phone says each at i
 - **When** is native (`modules/jophiel-notifications`: `GuidanceLogic.kt` decides, `Guidance.kt` does the
   rest), beside the listener that reads Maps' notification, so it goes on with the app closed. It
   reads the trip on a `guidance` frame or push, at each new step and 3 s after, and every 20 s.
-- **How far**: Maps' own distance. For the last stretch (about 35 to 50 m on foot) Maps shows none: then the last
+- **By the route** (on foot, to a place she sent Maps to): a line is for a step of Google's route and is due by where this
+  phone's GPS has them on it, whatever Maps shows: within its metres of the turn, past the turn before it (two turns under
+  15 m apart count as one place), not once it's behind them, and not while they're off the line or walking back. A distance under 10 m
+  counts as 10: GPS can't tell nearer. The way out's line (step 1) is said at once, whichever way they walk.
+- **Leaving the route** (`RouteLeft`): over 25 m (or twice the GPS error) further from its line than they were, for 8 s, or
+  walking back along it; not in a route's first 40 s, not once they've arrived, not when they're coming back to it, never on poor
+  GPS. The place report then has `left` (`off` / `against`), the backend reads another route from where they are, and the phone
+  reads the trip every 3 s for 45 s, so a lost push doesn't hold it up. The new route begins with the last 30 s of positions
+  (`RouteWalk`). Simulated: `RouteLeftTest`, `RouteAgainTest`.
+- **GPS too poor** (`RouteTrust`: no position within 30 m of error for 10 s, or near the line without knowing which part of
+  it; good again after 5 s of good ones) or refused. Far from the line isn't poor GPS: they're off the route, and it's left. When it is too poor, the backend is told (`PUT /api/phone/guidance/place`: route, step, `gps` or `maps`)
+  and serves the lines for the steps Maps shows until it's good again. Every other trip goes by Maps too, as below.
+- **How far, by Maps**: Maps' own distance. For the last stretch (about 35 to 50 m on foot) Maps shows none: then the last
   one less the metres walked since, by its progress bar's count, else at walking pace.
 - **Maps' own words** are given only for a step that has been on show 2 s without a break: during a reroute Maps
-  flips between steps. Her own lines don't wait.
-- **On a call** (muted too) `src/guidance` fetches the audio ahead and says the line. **With no call**,
+  flips between steps. Never for a step Maps gave no distance for, which is what "Rerouting..." is. Her own lines don't
+  wait. On a trip by the route they aren't given at all.
+- **On a call** (muted too) `src/guidance` fetches the audio ahead and says the line. One due before its audio is made (a new
+  route's first line) waits up to 8 s for it, and up to 8 s more for a slow download, then it's shown. **With no call**,
   or if JS doesn't answer in 1.5 s, it's a notification with a buzz (channel "Directions").
 - **Which step**: Maps' words, and for two steps in a row in the same words the distance: suddenly further than
   a point you were close to, or Maps' metre count 15 m past it, for 2 s. The backend hears of it as
@@ -118,7 +134,18 @@ She guides a Google Maps trip with lines written ahead; the phone says each at i
 - What became of each line is kept on the phone until the backend has it.
 - `trip_distances.csv` (`adb pull /sdcard/Android/data/com.jophiel.app/files/trip_distances.csv`): each
   update of Maps' notification in numbers, never a street.
-- Needs a backend that knows `says_lines`: an older one refuses the whole `sense` frame.
+- **Where on the route** (`RouteTracker.kt`, `RouteFollow.kt`): on foot, with a route of Google's from the backend, the
+  phone's GPS is on (a position every 2 s) while Maps shows the trip, and each position is placed on the route's line: the
+  step, metres to its turn, metres off the line, and going with it, against it, or standing still. Her lines are timed
+  by that. Simulated walks: `RouteFollowTest`; the lines said on them: `RouteLinesTest`.
+- **What she's told of it** (`Whereabouts`, `RouteSense`, `WhereTold`): metres to the next turn and from the last, on or off
+  the route, which way they go and last walked, how exact and how old: `where` in `PUT /api/phone/guidance/place`, never a
+  position. At once when one of those changes, else every 5 s on a call and 15 s without one. A stop shows late: 25 s after
+  it at 5 m of GPS error, about 53 s at 10 m. Needs a backend that knows `where` and `left`: an older one refuses the report.
+- **GPS log** (Settings → Developer → Keep a GPS log, off by default, release builds too): positions, where on the route
+  that put them and what Maps showed then, one JSON object a line. `adb pull
+  /sdcard/Android/data/com.jophiel.app/files/trip_gps.jsonl`, then delete it there. Nothing sends it; signing out deletes it.
+- Needs a backend that knows `says_lines` and `follows_routes`: an older one refuses the whole `sense` frame.
 
 ## Release build (real phone over Tailscale)
 

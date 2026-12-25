@@ -17,15 +17,21 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.time.Instant
 import java.util.concurrent.Executors
+import kotlin.math.roundToInt
 
 /**
  * Live guidance on the phone: the lines she wrote for a Maps trip, each said at its distance
  * (contract: `../app/backend/app/services/guidance.py`). It lives here, beside the listener that reads
  * Maps' distance, so it goes on with the app closed; distances never leave the phone.
  *
+ * On foot to a place she sent Maps to, the lines are for the steps of Google's route and go by where this phone's GPS has
+ * them on it ([placed], from [RouteTracker]); on any other trip, and while GPS is too poor, by the distance Maps shows.
+ * The backend hears which of the two it is, the step they're on, and for her to read how far the turn is and which way
+ * they go ([Whereabouts]), never a position.
+ *
  * It reads the trip whole from the backend: when told to (a `guidance` frame or push), at every
  * new Maps step and [AGAIN_MS] after it (the backend hears of the step only then), and every
- * [POLL_MS] while guiding, so a lost push costs little. What's due goes to JS
+ * [POLL_MS] while guiding (every [AGAIN_MS] for a while once they've left the route), so a lost push costs little. What's due goes to JS
  * to be said when a call is on (`voice`); with no call, or JS not answering, it's shown as a
  * notification with a buzz. What became of each line is kept on disk until the backend has it.
  */
@@ -36,6 +42,8 @@ internal object Guidance {
   private const val CLAIM_MS = 1_500L
   private const val POLL_MS = 20_000L
   private const val AGAIN_MS = 3_000L
+  /** They left the route: another one and its lines are here within this, and a lost push mustn't hold them up. */
+  private const val ANOTHER_MS = 45_000L
   private const val RETRY_MS = 5_000L
   private const val RETRY_MAX_MS = 60_000L
   /** An outcome this old is of no use any more. */
@@ -51,7 +59,10 @@ internal object Guidance {
   private var follow = GuideFollow()
   /** What Maps showed last. */
   private var shown: Navigation? = null
-  private var voice: Voice? = null
+  @Volatile private var voice: Voice? = null
+
+  /** A call is on that says the lines. */
+  val onCall: Boolean get() = voice != null
   /** Lines JS was told are due and hasn't taken yet. */
   private val unclaimed = HashMap<String, GuideLine>()
   /** Every line given and not settled yet, for showing it after all. */
@@ -59,7 +70,17 @@ internal object Guidance {
   private var reading = false
   /** Maps came to a new step: one more read soon after the first. */
   private var again = false
+  /** Read every [AGAIN_MS] until then (elapsed ms). */
+  private var hurryUntil = 0L
+  private var left: Left? = null
   private var failures = 0
+  /** Where on the route they are: when the backend is told, and what it's still to be told. */
+  private val whereTold = WhereTold()
+  private var toTell: WhereTold.Said? = null
+  /** Telling it is under way or waiting its turn. */
+  private var telling = false
+  /** The line shown as a notification now. */
+  private var shownLine: String? = null
   /** Sign-out: an answer still on its way belongs to the account before it. */
   private var generation = 0
 
@@ -76,7 +97,8 @@ internal object Guidance {
   fun moved(context: Context, now: Navigation?): Int {
     val app = context.applicationContext
     shown = now
-    if (follow.moved(now, SystemClock.elapsedRealtime())) {
+    // On a trip by its route another step of Maps' is nothing: during a reroute it flips between them.
+    if (follow.moved(now, SystemClock.elapsedRealtime()) && !follow.byRoute) {
       // What's shown is about the turn before.
       manager(app).cancel(NOTIFICATION_ID)
       if (now != null) {
@@ -85,8 +107,85 @@ internal object Guidance {
       }
     }
     sayDue(app)
+    RouteTracker.moved(app, now, follow.repeat)
     return follow.repeat
   }
+
+  // ---- Where on the route they are ----
+
+  /**
+   * This phone's GPS has them there, or can't tell (`place` null). `step`: the one whose turn they made last. `left`:
+   * they've left the route, which makes the backend read another one from where they are.
+   */
+  @Synchronized
+  fun placed(context: Context, routeId: String, step: Int, place: OnRoute?, where: Whereabouts?, left: Left?) {
+    val app = context.applicationContext
+    if (!follow.guiding) return
+    follow.placed(place)
+    if (shownLine?.let(follow::behind) == true) unshow(app)
+    if (left != null && this.left == null) hurryUntil = SystemClock.elapsedRealtime() + ANOTHER_MS
+    this.left = left
+    val now = WhereTold.Said(routeId, step, place != null, where, left)
+    when (whereTold.next(now, SystemClock.elapsedRealtime(), onCall)) {
+      WhereTold.Tell.NO -> {}
+      WhereTold.Tell.PLACE -> {
+        toTell = now
+        // Reading the trip tells it first.
+        if (hurrying) refresh(app) else tellPlace(app)
+      }
+      WhereTold.Tell.READ -> {
+        toTell = now
+        refresh(app)
+      }
+    }
+    sayDue(app)
+  }
+
+  /** Only where they are: nothing about the trip is another for it. Not reached: the next one is newer anyway. */
+  private fun tellPlace(app: Context) {
+    // One waiting takes whatever is newest when its turn comes.
+    if (telling) return
+    telling = true
+    net.execute {
+      synchronized(this) { telling = false }
+      val credentials = Store.credentials(app) ?: return@execute
+      try {
+        sendPlace(credentials)
+      } catch (e: Exception) {
+        Log.i(TAG, "place on the route not told: ${e.message}")
+      }
+    }
+  }
+
+  /** Throws when the backend can't be reached: it goes first next time. */
+  private fun sendPlace(credentials: Store.Credentials) {
+    val now = synchronized(this) { toTell } ?: return
+    val (code, _) = http(credentials, "PUT", "/api/phone/guidance/place", placeBody(now).toString())
+    if (code == 401 || code == 408 || code == 429 || code >= 500) throw IOException("place: HTTP $code")
+    if (code >= 400) Log.w(TAG, "place on the route refused ($code)")
+    synchronized(this) { if (toTell === now) toTell = null }
+  }
+
+  /** Times as how long ago: the two clocks needn't agree. */
+  private fun placeBody(now: WhereTold.Said): JSONObject {
+    val body = JSONObject().put("route", now.route).put("step", now.step).put("by", if (now.byGps) "gps" else "maps")
+    // Only then: a backend from before it refuses a report that has it.
+    now.left?.let { body.put("left", it.name.lowercase()) }
+    val where = now.where ?: return body
+    fun secondsSince(at: Long) = ((SystemClock.elapsedRealtime() - at) / 1000).coerceAtLeast(0)
+    return body.put("where", JSONObject()
+      .put("age_s", secondsSince(where.at))
+      .put("to_turn_m", where.toTurnM.roundToInt())
+      .put("since_turn_m", where.sinceTurnM.roundToInt())
+      .put("on_route", where.onRoute)
+      .put("off_m", where.offM.roundToInt())
+      .put("going", where.going?.name?.lowercase() ?: JSONObject.NULL)
+      .put("walked", where.walked?.name?.lowercase() ?: JSONObject.NULL)
+      .put("still_s", where.stillSince?.let(::secondsSince) ?: JSONObject.NULL)
+      .put("accuracy_m", where.accuracyM.roundToInt()))
+  }
+
+  private val hurrying: Boolean get() = SystemClock.elapsedRealtime() < hurryUntil
 
   // ---- What the backend holds ----
 
@@ -114,6 +213,7 @@ internal object Guidance {
     if (credentials == null) return
     try {
       sendOutcomes(app, credentials)
+      sendPlace(credentials)
       val (code, body) = http(credentials, "GET", "/api/phone/guidance", null)
       when {
         code == 200 -> loaded(app, asked, parse(body))
@@ -137,10 +237,13 @@ internal object Guidance {
     if (asked != generation) return
     failures = 0
     follow.load(trip)
+    if (trip == null && shownLine != null) unshow(app)
+    RouteTracker.load(app, trip?.route)
     tellVoice()
-    if (trip != null && follow.step != null) refreshIn(app, if (again) AGAIN_MS else POLL_MS)
-    again = false
     sayDue(app)
+    // (Audio that's ready is told as well; that can be lost.)
+    if (trip != null && follow.step != null) refreshIn(app, if (again || hurrying || follow.awaitingAudio) AGAIN_MS else POLL_MS)
+    again = false
   }
 
   private fun parse(body: String): GuideTrip? {
@@ -160,10 +263,34 @@ internal object Guidance {
           text = line.getString("text"),
           raw = line.toString(),
           ahead = line.isNull("step"),
+          routeStep = if (line.isNull("route_step")) null else line.getInt("route_step"),
+          hasAudio = line.getJSONArray("audio").length() > 0,
         )
       },
       trip.optInt("step_repeat", 0),
+      trip.optJSONObject("route")?.let(::parseRoute),
+      trip.optString("by") == "route",
     )
+  }
+
+  /** Null when it has no line to follow: the lines are said by Maps' distance all the same. */
+  private fun parseRoute(route: JSONObject): Route? = try {
+    val steps = route.getJSONArray("steps")
+    Route(
+      route.getString("id"),
+      (0 until steps.length()).map { at ->
+        val step = steps.getJSONObject(at)
+        val points = step.getJSONArray("points")
+        RouteStep(
+          step.getString("words"),
+          if (step.isNull("turn")) null else step.getString("turn"),
+          (0 until points.length()).map { p -> points.getJSONArray(p).let { LatLng(it.getDouble(0), it.getDouble(1)) } },
+        )
+      },
+    ).takeIf { it.hasLine }
+  } catch (e: Exception) {
+    Log.w(TAG, "route not read: ${e.javaClass.simpleName}")
+    null
   }
 
   // ---- Saying it ----
@@ -191,7 +318,7 @@ internal object Guidance {
   private fun sayDue(app: Context) {
     handler.removeCallbacksAndMessages(lookToken)
     while (true) {
-      val line = follow.due(SystemClock.elapsedRealtime()) ?: break
+      val line = follow.due(SystemClock.elapsedRealtime(), onCall) ?: break
       open[line.id] = line
       val sink = voice
       if (sink == null) {
@@ -286,10 +413,16 @@ internal object Guidance {
     return try {
       // One at a time: the turn takes the heads-up's place, and buzzes again.
       manager.notify(NOTIFICATION_ID, notification)
+      shownLine = line.id
       true
     } catch (e: SecurityException) {
       false
     }
+  }
+
+  private fun unshow(app: Context) {
+    shownLine = null
+    manager(app).cancel(NOTIFICATION_ID)
   }
 
   private fun manager(app: Context) = app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -355,7 +488,13 @@ internal object Guidance {
     unclaimed.clear()
     open.clear()
     failures = 0
+    hurryUntil = 0
+    left = null
+    whereTold.reset()
+    toTell = null
+    shownLine = null
     Store.clearOutcomes(context.applicationContext)
+    RouteTracker.reset(context)
     manager(context.applicationContext).cancel(NOTIFICATION_ID)
   }
 }

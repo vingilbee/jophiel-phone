@@ -104,6 +104,20 @@ describe('saying the lines that are due', () => {
     expect(said[0]?.cutIn).toBeUndefined()
   })
 
+  test('the audio comes after a few seconds: still said, with its cutting-in wording if that is there', async () => {
+    let arrive: (clip: Clip) => void = () => {}
+    const { speaker, said, calls } = setup({
+      fetch: (_, version) => (version === 'plain' ? new Promise((resolve) => (arrive = resolve)) : Promise.resolve(PCM)),
+    })
+    const due = speaker.due(JSON.stringify(line('a')))
+    await flush()
+    expect(said).toEqual([])
+    arrive(PCM)
+    await due
+    expect(said[0]).toMatchObject({ id: 'a', cutIn: { text: 'sorry, left here' } })
+    expect(calls).toEqual([])
+  })
+
   test('a failed download is tried again at the next look', async () => {
     let online = false
     const { speaker, fetched, said } = setup({ fetch: () => (online ? Promise.resolve(PCM) : Promise.reject(new Error('offline'))) })
