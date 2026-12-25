@@ -23,6 +23,10 @@ import java.util.concurrent.Executors
  * (contract: `../app/backend/app/services/guidance.py`). It lives here, beside the listener that reads
  * Maps' distance, so it goes on with the app closed; distances never leave the phone.
  *
+ * On foot to a place she sent Maps to, the lines are for the steps of Google's route and go by where this phone's GPS has
+ * them on it ([placed], from [RouteTracker]); on any other trip, and while GPS is too poor, by the distance Maps shows.
+ * The backend hears which of the two it is and the step they're on, never a position.
+ *
  * It reads the trip whole from the backend: when told to (a `guidance` frame or push), at every
  * new Maps step and [AGAIN_MS] after it (the backend hears of the step only then), and every
  * [POLL_MS] while guiding, so a lost push costs little. What's due goes to JS
@@ -63,6 +67,11 @@ internal object Guidance {
   /** Maps came to a new step: one more read soon after the first. */
   private var again = false
   private var failures = 0
+  /** Where on the route they are, as the backend was told, and as it's still to be told. */
+  private var told: JSONObject? = null
+  private var toTell: JSONObject? = null
+  /** The line shown as a notification now. */
+  private var shownLine: String? = null
   /** Sign-out: an answer still on its way belongs to the account before it. */
   private var generation = 0
 
@@ -79,7 +88,8 @@ internal object Guidance {
   fun moved(context: Context, now: Navigation?): Int {
     val app = context.applicationContext
     shown = now
-    if (follow.moved(now, SystemClock.elapsedRealtime())) {
+    // On a trip by its route another step of Maps' is nothing: during a reroute it flips between them.
+    if (follow.moved(now, SystemClock.elapsedRealtime()) && !follow.byRoute) {
       // What's shown is about the turn before.
       manager(app).cancel(NOTIFICATION_ID)
       if (now != null) {
@@ -90,6 +100,35 @@ internal object Guidance {
     sayDue(app)
     RouteTracker.moved(app, now, follow.repeat)
     return follow.repeat
+  }
+
+  // ---- Where on the route they are ----
+
+  /** This phone's GPS has them there, or can't tell (`place` null). `step`: the one whose turn they made last. */
+  @Synchronized
+  fun placed(context: Context, routeId: String, step: Int, place: OnRoute?) {
+    val app = context.applicationContext
+    if (!follow.guiding) return
+    follow.placed(place)
+    if (shownLine?.let(follow::behind) == true) unshow(app)
+    val now = JSONObject().put("route", routeId).put("step", step).put("by", if (place == null) "maps" else "gps")
+    if (now.toString() != (toTell ?: told)?.toString()) {
+      toTell = now
+      refresh(app)
+    }
+    sayDue(app)
+  }
+
+  /** Throws when the backend can't be reached: it goes first next time. */
+  private fun sendPlace(credentials: Store.Credentials) {
+    val now = synchronized(this) { toTell } ?: return
+    val (code, _) = http(credentials, "PUT", "/api/phone/guidance/place", now.toString())
+    if (code == 401 || code == 408 || code == 429 || code >= 500) throw IOException("place: HTTP $code")
+    if (code >= 400) Log.w(TAG, "place on the route refused ($code)")
+    synchronized(this) {
+      told = now
+      if (toTell === now) toTell = null
+    }
   }
 
   // ---- What the backend holds ----
@@ -118,6 +157,7 @@ internal object Guidance {
     if (credentials == null) return
     try {
       sendOutcomes(app, credentials)
+      sendPlace(credentials)
       val (code, body) = http(credentials, "GET", "/api/phone/guidance", null)
       when {
         code == 200 -> loaded(app, asked, parse(body))
@@ -141,6 +181,7 @@ internal object Guidance {
     if (asked != generation) return
     failures = 0
     follow.load(trip)
+    if (trip == null && shownLine != null) unshow(app)
     RouteTracker.load(app, trip?.route)
     tellVoice()
     if (trip != null && follow.step != null) refreshIn(app, if (again) AGAIN_MS else POLL_MS)
@@ -165,10 +206,12 @@ internal object Guidance {
           text = line.getString("text"),
           raw = line.toString(),
           ahead = line.isNull("step"),
+          routeStep = if (line.isNull("route_step")) null else line.getInt("route_step"),
         )
       },
       trip.optInt("step_repeat", 0),
       trip.optJSONObject("route")?.let(::parseRoute),
+      trip.optString("by") == "route",
     )
   }
 
@@ -312,10 +355,16 @@ internal object Guidance {
     return try {
       // One at a time: the turn takes the heads-up's place, and buzzes again.
       manager.notify(NOTIFICATION_ID, notification)
+      shownLine = line.id
       true
     } catch (e: SecurityException) {
       false
     }
+  }
+
+  private fun unshow(app: Context) {
+    shownLine = null
+    manager(app).cancel(NOTIFICATION_ID)
   }
 
   private fun manager(app: Context) = app.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -381,6 +430,9 @@ internal object Guidance {
     unclaimed.clear()
     open.clear()
     failures = 0
+    told = null
+    toTell = null
+    shownLine = null
     Store.clearOutcomes(context.applicationContext)
     RouteTracker.reset(context)
     manager(context.applicationContext).cancel(NOTIFICATION_ID)

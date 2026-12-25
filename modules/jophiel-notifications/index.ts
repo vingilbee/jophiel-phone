@@ -54,10 +54,12 @@ declare class JophielNotificationsModule extends NativeModule<JophielNotificatio
   /** Top hit for `query` through the app's media session (no app opened); `no_media_session` when it has none. */
   playFromSearch(packageName: string, query: string): Promise<ListenerAnswer>
 
-  // Live guidance (Guidance.kt): it follows Maps' distance and decides when each line is due, app
-  // closed or not. Missing in a build made before it.
+  // Live guidance (Guidance.kt): it follows the route by GPS, or Maps' distance, and decides when each
+  // line is due, app closed or not. Missing in a build made before it.
   /** Read the trip from the backend again. */
   refreshGuidance?(): void
+  /** This build places itself on a trip's route by GPS and times her lines by that. */
+  followsRoutes?(): boolean
   /** A call is on, so due lines come to JS; otherwise they're shown as notifications. */
   setGuidanceVoice?(on: boolean): void
   /** False: too late, it was shown instead. */

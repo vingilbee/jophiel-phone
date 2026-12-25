@@ -22,21 +22,27 @@ import java.io.File
 
 /**
  * This phone's GPS on the route of the trip she's guiding (PLAN_GPS_GUIDANCE.md in ../app): on while there's a route and
- * Maps shows its trip, off when either is gone. Each position is placed by [RouteFollow]; for now that only goes to
- * the log ([GpsLog]), nothing she says uses it. No position leaves the phone from here.
+ * Maps shows its trip, off when either is gone. Each position is placed by [RouteFollow], and [Guidance] times her lines
+ * by that; when GPS is too poor for it ([RouteTrust]) or off, it's told so. No position leaves the phone from here.
  */
 internal object RouteTracker {
   private const val EVERY_MS = 2_000L
   private const val AT_MOST_EVERY_MS = 1_000L
   /** Maps' notification can go and come back (a reroute); the backend ends the trip after as long. */
   private const val GONE_MS = 60_000L
+  private const val LOOK_MS = 3_000L
 
   private val thread by lazy { HandlerThread("jophiel-route").apply { start() } }
   private val handler by lazy { Handler(thread.looper) }
   private val goneToken = Any()
+  private val lookToken = Any()
 
   private var route: Route? = null
   private var follow: RouteFollow? = null
+  private var trust = RouteTrust(0)
+  /** The step they were last on, and the one before it was seen again: a step counts from its second position on. */
+  private var step: Int? = null
+  private var stepSeen: Int? = null
   private var shown = false
   /** The updates asked for, null when GPS is off. */
   private var updates: LocationCallback? = null
@@ -50,6 +56,9 @@ internal object RouteTracker {
     if (next?.id != route?.id) {
       route = next
       follow = next?.let { RouteFollow(it) }
+      trust = RouteTrust(SystemClock.elapsedRealtime())
+      step = null
+      stepSeen = null
     }
     if (next == null) stop(app, "no_route") else if (shown) start(app)
   }
@@ -101,6 +110,8 @@ internal object RouteTracker {
         .addOnFailureListener { failed(app, callback, it) }
       updates = callback
       refused = null
+      trust = RouteTrust(SystemClock.elapsedRealtime())
+      lookLater(app)
       log(app, on = true, why = null)
     } catch (e: Exception) {
       refuse(app, e.javaClass.simpleName)
@@ -114,7 +125,31 @@ internal object RouteTracker {
     refuse(app, e.javaClass.simpleName)
   }
 
+  /** Without positions there's nothing to time a line by, and no position to notice it with. */
+  @Synchronized
+  private fun look(app: Context) {
+    if (updates == null) return
+    if (!trust.look(SystemClock.elapsedRealtime())) tell(app, null)
+    lookLater(app)
+  }
+
+  private fun lookLater(app: Context) {
+    handler.removeCallbacksAndMessages(lookToken)
+    handler.postAtTime({ look(app) }, lookToken, SystemClock.uptimeMillis() + LOOK_MS)
+  }
+
+  /**
+   * To [Guidance], from this thread's queue and never from inside its lock or this one's: each calls the other.
+   * `place` null: this phone can't tell where on the route they are.
+   */
+  private fun tell(app: Context, place: OnRoute?) {
+    val id = route?.id ?: return
+    val at = step ?: 0
+    handler.post { Guidance.placed(app, id, at, place) }
+  }
+
   private fun refuse(app: Context, why: String) {
+    tell(app, null)
     if (refused == why) return
     refused = why
     Log.w(TAG, "route: no GPS ($why)")
@@ -124,6 +159,7 @@ internal object RouteTracker {
   private fun stop(app: Context, why: String) {
     val callback = updates ?: return
     updates = null
+    handler.removeCallbacksAndMessages(lookToken)
     LocationServices.getFusedLocationProviderClient(app).removeLocationUpdates(callback)
     log(app, on = false, why = why)
   }
@@ -141,7 +177,15 @@ internal object RouteTracker {
     if (from !== updates) return
     val now = route ?: return
     val at = location.elapsedRealtimeNanos / 1_000_000
-    val place = follow?.fix(Fix(at, location.latitude, location.longitude, location.accuracy.toDouble()))
+    val accuracy = location.accuracy.toDouble()
+    val place = follow?.fix(Fix(at, location.latitude, location.longitude, accuracy))
+    if (place != null) {
+      val good = trust.fix(at, accuracy, place.sure)
+      if (place.step == stepSeen) step = place.step
+      stepSeen = place.step
+      val coming = RouteTrust.onIt(place, accuracy) && place.going != Going.AGAINST
+      tell(app, if (good) OnRoute(now.id, place.alongM, follow!!.turnsAt, coming) else null)
+    }
     GpsLog.route(app, now)
     GpsLog.write(app, "fix") {
       put("route", now.id)
@@ -161,6 +205,7 @@ internal object RouteTracker {
         put("off_m", place.offM)
         put("going", place.going?.name?.lowercase() ?: JSONObject.NULL)
         put("sure", place.sure)
+        put("good", trust.good)
       }
       put("screen_on", app.getSystemService(PowerManager::class.java).isInteractive)
       put("call_on", Guidance.onCall)

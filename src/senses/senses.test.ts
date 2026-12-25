@@ -544,6 +544,13 @@ describe('phase 8: now playing, the Maps trip, messages_on', () => {
     expect(senses.report(true)).toMatchObject({ says_lines: true })
   })
 
+  test('follows_routes: beside says_lines, and only a yes or no', () => {
+    const senses = new PhoneSenses(fakeNative({ battery: 50 }).native, ALL_ON, () => T0)
+    senses.setLocal({ says_lines: true, follows_routes: true }, false)
+    expect(senses.report(true)).toMatchObject({ says_lines: true, follows_routes: true })
+    expect(checkValue('follows_routes', 'yes')).toBeUndefined()
+  })
+
   test('control_on: no sense switch holds it back, and a change goes out at once', () => {
     expect(groupOf('control_on')).toBeNull()
     expect(checkValue('control_on', false)).toBe(false)

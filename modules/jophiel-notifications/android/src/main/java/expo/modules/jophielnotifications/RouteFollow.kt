@@ -149,6 +149,9 @@ internal class RouteFollow(route: Route) {
     return Array(Going.entries.size) { DoubleArray(cells) { c -> one[c] / sum } }
   }
 
+  /** Where each step's turn is, in metres along; last, the destination. */
+  val turnsAt: List<Double> = begins.toList() + length
+
   /** Metres along the route to a step's turn from there; below 0 when it's behind. */
   fun toTurn(place: Place, step: Int): Double = begins[step] - place.alongM
 
@@ -256,5 +259,48 @@ internal class RouteFollow(route: Route) {
     if (sums[most] >= SURE) going = Going.entries[most]
     else if (going?.let { sums[it.ordinal] < UNSURE } == true) going = null
     return going
+  }
+}
+
+/**
+ * Whether this phone's GPS is good enough to time her lines on a route. When it isn't for a while, they go by the
+ * distance Maps shows until it is again (the backend is told: `Guidance.kt`). Pure; times are ms. The limits are from the
+ * simulated walks (RouteFollowTest): at 20 m errors the place is within 18 m nine times in ten, at 30 m within 27.
+ */
+internal class RouteTrust(begun: Long) {
+  companion object {
+    const val WORST_ACCURACY_M = 30.0
+    const val LEAST_SURE = 0.85
+    /** Without a good position for this long it's too poor; with nothing but good ones for that long it's good again. */
+    const val POOR_AFTER_MS = 10_000L
+    const val GOOD_AFTER_MS = 5_000L
+    /** A position this far from the line, and further than its own error explains, isn't on the route. */
+    private const val OFF_M = 25.0
+
+    fun onIt(place: Place, accuracyM: Double) = place.offM <= max(OFF_M, 2 * accuracyM)
+  }
+
+  /** Good until shown otherwise: the first position is a second or two away. */
+  var good = true
+    private set
+  private var lastGood = begun
+  private var goodSince: Long? = null
+
+  fun fix(at: Long, accuracyM: Double, sure: Double): Boolean {
+    if (accuracyM <= WORST_ACCURACY_M && sure >= LEAST_SURE) {
+      if (at - lastGood > POOR_AFTER_MS) goodSince = null
+      lastGood = at
+      val since = goodSince ?: at.also { goodSince = it }
+      if (at - since >= GOOD_AFTER_MS) good = true
+    } else {
+      goodSince = null
+    }
+    return look(at)
+  }
+
+  /** Asked between positions too: none coming is as poor as it gets. */
+  fun look(at: Long): Boolean {
+    if (at - lastGood > POOR_AFTER_MS) good = false
+    return good
   }
 }
